@@ -248,7 +248,7 @@ group for X, y in train_loader:
 model.eval()
 optimizer.backward()
 --- why
-`backward()` belongs to the **loss**, and `step()` belongs to the **optimizer**. The professor's NER lab writes `zero_grad()` at the end of the step. That is also correct, because the gradients are still empty at the next `backward()`.
+`backward()` belongs to the **loss**, and `step()` belongs to the **optimizer**. Some programs write `zero_grad()` after `step()`. That is also correct, because the gradients are still empty at the next `backward()`.
 
 === who-changes
 type: sort

@@ -14,8 +14,8 @@ An embedding layer is a table. Row 3 holds the vector of category 3. So every ca
 We build the dictionary from the **training set only**. New categories will appear later, so ID 0 is reserved for `<UNK>`, the unknown.
 
 ```
-vocab = {"<UNK>": 0, "unito.it": 1, "polito.it": 2}
-vocab.get("polito.it", 0)   # 2
+vocab = {"<UNK>": 0, "news.org": 1, "shop.com": 2}
+vocab.get("shop.com", 0)   # 2
 vocab.get("evil.xyz", 0)    # 0, because it is not there
 ```
 --- task

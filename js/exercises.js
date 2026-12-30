@@ -169,7 +169,7 @@ function chart(ref, now, name) {
 function editorView(ex, finish) {
   warmUp();
   const msg = live(), after = h("div"), hints = h("div", { style: "display:grid;gap:8px" });
-  const saved = store.code(ex.id), { EditorView: V } = CM;
+  const saved = store.done(ex.id)?.again ? null : store.code(ex.id), { EditorView: V } = CM;
   const mark = CM.StateEffect.define();
   const bad = CM.StateField.define({ create: () => CM.Decoration.none, provide: f => V.decorations.from(f), update(d, tr) {
     if (tr.docChanged) d = CM.Decoration.none;
