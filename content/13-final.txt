@@ -1,0 +1,229 @@
+unit: final
+title: Final practice
+sub: Everything mixed. No hints about where the problem is.
+
+=== review-fit
+type: debug
+title: Code review: four mistakes
+block: all
+min: 12
+--- learn
+Read a long program block by block, not line by line. For each block, ask one question:
+
+1. **Data**: who has seen the test data?
+2. **Model and loss**: do the shapes and the pair (output, loss) fit?
+3. **Training**: right mode? Are the five lines in order?
+4. **Validation**: does anything learn here?
+5. **Selection**: which loss decides, and is the best model really copied?
+--- task
+There are four mistakes in this function. It must train, validate, and return the best model. Fix them all.
+--- given
+import torch
+from copy import deepcopy
+--- starter
+def fit(model, train_loader, val_loader, criterion, optimizer, num_epochs):
+    best_loss = float("inf")
+    best_model = deepcopy(model)
+    model.train()
+    for epoch in range(num_epochs):
+        train_loss = 0.0
+        for X, y in train_loader:
+            outputs = model(X)
+            loss = criterion(outputs, y)
+            loss.backward()
+            optimizer.step()
+            train_loss += loss.item() * len(X)
+
+        model.eval()
+        val_loss = 0.0
+        with torch.no_grad():
+            for X, y in val_loader:
+                val_loss += criterion(model(X), y).item() * len(X)
+
+        if train_loss < best_loss:
+            best_loss = train_loss
+            best_model = model
+    return best_model
+--- solution
+def fit(model, train_loader, val_loader, criterion, optimizer, num_epochs):
+    best_loss = float("inf")
+    best_model = deepcopy(model)
+    for epoch in range(num_epochs):
+        model.train()
+        train_loss = 0.0
+        for X, y in train_loader:
+            optimizer.zero_grad()
+            outputs = model(X)
+            loss = criterion(outputs, y)
+            loss.backward()
+            optimizer.step()
+            train_loss += loss.item() * len(X)
+
+        model.eval()
+        val_loss = 0.0
+        with torch.no_grad():
+            for X, y in val_loader:
+                val_loss += criterion(model(X), y).item() * len(X)
+
+        if val_loss < best_loss:
+            best_loss = val_loss
+            best_model = deepcopy(model)
+    return best_model
+--- tests
+s = Spy()
+b = fit(s.model, s.train_loader, s.val_loader, s.criterion, s.optimizer, 3)
+w, _ = s.reference(3)
+check("Every training epoch runs in training mode", lambda: len(s.forwards("train")) == 9 and all(e[2] for e in s.forwards("train")))
+check("Each step uses only its own batch", lambda: near(s.weights(), w))
+check("Validation runs in evaluation mode without gradients", lambda: s.forwards("val") and not any(e[2] or e[3] for e in s.forwards("val")))
+check("The result is a separate copy", lambda: b is not s.model)
+def selection():
+    t = Spy(lr=40.0)
+    got = fit(t.model, t.train_loader, t.val_loader, t.criterion, t.optimizer, 8)
+    v = [h[1] for h in t.reference(8)[1]]
+    return near(got.fc.weight, t.reference(v.index(min(v)) + 1)[0], 1e-2)
+check("The epoch with the lowest validation loss wins", selection)
+--- bugs
+`model.train()` is outside the epoch loop. | After the first validation the model stays in evaluation mode, so from epoch 2 on Dropout is off and BatchNorm does not update. Regularisation is lost. | Call `model.train()` at the start of each epoch.
+`optimizer.zero_grad()` is missing. | Gradients of all earlier batches add up, so the steps are too big and follow old directions. Training is unstable. | Call it at the start of each batch.
+The best model is chosen with the training loss. | The training loss keeps falling during overfitting, so the last, overfitted epoch looks like the best one. | Compare `val_loss` with `best_loss`.
+`best_model = model` makes no copy. | It is a second name for the same object, so the function always returns the weights of the last epoch. | `best_model = deepcopy(model)`
+
+=== review-infer
+type: debug
+title: Code review: a report nobody can trust
+block: eval
+min: 8
+--- learn
+An evaluation can be wrong without any error message. Ask: is the mode right, do we take the class along the right dimension, do we use **all** batches, and does the metric fit the data?
+--- task
+Three classes, and class 2 is rare. This function should return the macro-F1 over the whole loader. It has three mistakes.
+--- given
+import torch
+from sklearn.metrics import f1_score, accuracy_score
+--- starter
+def report(model, loader):
+    with torch.no_grad():
+        for X, y in loader:
+            preds, labels = [], []
+            preds.extend(model(X).argmax(dim=1).tolist())
+            labels.extend(y.tolist())
+    return accuracy_score(labels, preds)
+--- solution
+def report(model, loader):
+    model.eval()
+    preds, labels = [], []
+    with torch.no_grad():
+        for X, y in loader:
+            preds.extend(model(X).argmax(dim=1).tolist())
+            labels.extend(y.tolist())
+    return f1_score(labels, preds, average="macro")
+--- tests
+from torch.utils.data import TensorDataset, DataLoader
+class P(nn.Module):
+    modes = []
+    def forward(self, x):
+        self.modes.append(self.training); return x
+y = torch.tensor([0] * 12 + [1] * 6 + [2] * 2)
+p = [0] * 12 + [1] * 5 + [0] + [0, 2]
+m = P(); r = report(m, DataLoader(TensorDataset(torch.eye(3)[p], y), batch_size=6))
+check("Evaluation mode", lambda: m.modes and not any(m.modes))
+check("All 20 samples are counted", lambda: not near(r, 1.0) and not near(r, 0.5), "Where are the two lists created?")
+check("The result is the macro-F1", lambda: near(r, (24 / 26 + 10 / 11 + 2 / 3) / 3), f"You return {float(r):.3f}")
+--- bugs
+`model.eval()` is missing. | Dropout still removes neurons and BatchNorm uses the statistics of the current batch. The predictions are noisy, so the score is wrong and changes between runs. | Call `model.eval()` before the loop.
+The lists are created inside the loop. | They are emptied for every batch, so the score is computed only on the last, small batch and not on the whole test set. | Create `preds` and `labels` once, before the loop.
+Accuracy is used for imbalanced classes. | The big class decides almost the whole score. A model that misses the rare class still looks good. | `f1_score(labels, preds, average="macro")`
+
+=== skeleton
+type: memory
+title: From memory: the whole program
+block: all
+min: 16
+--- learn
+This is the goal of the whole course: a complete program from an empty page. Use the five blocks as comments and fill them one by one.
+
+You may skip early stopping here. Correct and complete is better than long.
+--- task
+Write `run(X_train, y_train, X_test, y_test, n_classes)`. The inputs are NumPy arrays, already split but not scaled.
+
+1. Scale the features without leakage. Make tensors and a shuffled training loader.
+2. Build an FFNN with at least one hidden layer and ReLU.
+3. Use cross-entropy and Adam (a learning rate of 0.01 works well).
+4. Train for 30 epochs.
+5. Return the macro-F1 on the test set.
+--- given
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.utils.data import TensorDataset, DataLoader
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import f1_score
+--- starter
+def run(X_train, y_train, X_test, y_test, n_classes):
+    # 1. data
+
+    # 2. model
+
+    # 3. loss and optimizer
+
+    # 4. training
+
+    # 5. evaluation
+    pass
+--- solution
+def run(X_train, y_train, X_test, y_test, n_classes):
+    # 1. data
+    scaler = StandardScaler()
+    X_train = torch.tensor(scaler.fit_transform(X_train), dtype=torch.float32)
+    X_test = torch.tensor(scaler.transform(X_test), dtype=torch.float32)
+    y_train = torch.tensor(y_train, dtype=torch.long)
+    loader = DataLoader(TensorDataset(X_train, y_train), batch_size=32, shuffle=True)
+
+    # 2. model
+    model = nn.Sequential(
+        nn.Linear(X_train.shape[1], 32), nn.ReLU(),
+        nn.Linear(32, n_classes),
+    )
+
+    # 3. loss and optimizer
+    criterion = nn.CrossEntropyLoss()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+
+    # 4. training
+    for epoch in range(30):
+        model.train()
+        for X, y in loader:
+            optimizer.zero_grad()
+            loss = criterion(model(X), y)
+            loss.backward()
+            optimizer.step()
+
+    # 5. evaluation
+    model.eval()
+    with torch.no_grad():
+        preds = model(X_test).argmax(dim=1)
+    return f1_score(y_test, preds.numpy(), average="macro")
+--- tests
+rng = np.random.default_rng(3)
+def data(n):
+    y = rng.integers(0, 3, n); r = np.array([.3, 1.2, 2.2])[y] + rng.normal(0, .1, n); a = rng.uniform(0, 6.28, n)
+    return np.stack([r * np.cos(a) * 100 + 500, r * np.sin(a) * .01], 1), y
+(A, ya), (B, yb) = data(300), data(120)
+calls = []
+S = StandardScaler
+old_fit = S.fit
+def fit(self, X, *a, **k):
+    calls.append(len(X)); return old_fit(self, X, *a, **k)
+S.fit = fit
+try:
+    out = run(A, ya, B, yb, 3)
+finally:
+    S.fit = old_fit
+check("It returns one number between 0 and 1", lambda: 0 <= float(out) <= 1)
+check("The model solves a problem that a straight line cannot solve", lambda: float(out) > .85, f"Your macro-F1 is {float(out):.2f}. Check the scaling, the ReLU and the five training lines.")
+check("The scaler is fitted once, on the 300 training rows", lambda: not calls or calls == [300], f"It was fitted on {calls} rows.")
+--- hints
+Block 1: `fit_transform` on train, `transform` on test, then `torch.float32` and `torch.long`.
+Block 2: `nn.Sequential(nn.Linear(X_train.shape[1], 32), nn.ReLU(), nn.Linear(32, n_classes))`
+Block 5: `argmax(dim=1)` and `average="macro"`.

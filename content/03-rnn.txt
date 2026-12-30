@@ -1,0 +1,280 @@
+unit: rnn
+title: RNN and LSTM
+sub: Data with an order: time series, logs and command sequences.
+chapter: 3
+
+=== rnn-shapes
+type: quiz
+title: Three numbers and two outputs
+block: data
+min: 4
+--- learn
+Sequence data has three dimensions: **[batch, sequence length, features]**. Example: `[32, 24, 8]` = 32 series, 24 hours each, 8 measurements per hour. We write `batch_first=True` to use this order.
+
+The RNN reads the hours one by one and carries a memory, the **hidden state**. It returns two things:
+
+```
+rnn = nn.RNN(input_size=8, hidden_size=64, batch_first=True)
+out, h = rnn(x)
+out.shape   # [32, 24, 64]  the hidden state at every hour
+h.shape     # [1, 32, 64]   only the last one, for each layer
+```
+
+So `h[-1]` has shape [32, 64]: one summary of the whole series for each sample.
+--- task
+Think of the picture: many hours go in, one memory comes out.
+--- quiz
+Q: 16 sessions, 50 commands each, every command is a vector of 10 numbers. What is the input shape?
+* [16, 50, 10]
+- [50, 10, 16]
+- [16, 500]
+> Batch, sequence length, features.
+Q: Which argument of `nn.RNN` depends on these 10 numbers?
+- hidden_size
+* input_size
+- num_layers
+> input_size is the number of features at one time step. The sequence length is not an argument at all.
+Q: With hidden_size=64 and 2 layers, what is the shape of `h` for 16 sessions?
+- [16, 50, 64]
+- [16, 64]
+* [2, 16, 64]
+> One last hidden state per layer. `h[-1]` is the top layer: [16, 64].
+Q: What changes from one time step to the next?
+- The weights of the RNN
+* The hidden state
+- The learning rate
+> The same weights are used at every step. Only the memory changes.
+
+=== rnn-map
+type: order
+title: From a sequence to a class
+block: model
+min: 3
+--- learn
+A sequence classifier is an RNN plus one linear layer. The RNN makes a summary, and the linear layer decides.
+--- task
+Build the forward pass of a classifier for command sessions.
+--- diagram
+slot x: [batch, seq_len, features] || the session
+slot out, h = rnn(x) || read step by step
+slot last = h[-1] || summary: [batch, hidden]
+slot logits = fc(last) || one score per class
+--- extra
+x = x.flatten()
+logits = fc(x)
+--- why
+We use `h[-1]`, the hidden state after the last step, because it has seen the whole session.
+
+=== windows
+type: code
+title: Cut a series into windows
+block: data
+min: 8
+optional: yes
+--- learn
+One long series is only one sample. To train, we slide a window over it. The window is the input and the next value is the target.
+
+Series `[10, 20, 30, 40, 50]` with length 3:
+
+| input | target |
+|---|---|
+| 10, 20, 30 | 40 |
+| 20, 30, 40 | 50 |
+
+5 values and length 3 give 5 − 3 = 2 windows.
+--- task
+Write `make_windows(series, length)`. `series` is a 1-D tensor. Return `X` with shape [windows, length, 1] and `y` with shape [windows, 1].
+--- given
+import torch
+--- starter
+def make_windows(series, length):
+    xs, ys = [], []
+    for i in range(...):
+        xs.append(...)      # the window that starts at i
+        ys.append(...)      # the value after the window
+    X = torch.stack(xs).unsqueeze(-1)
+    y = torch.stack(ys).unsqueeze(-1)
+    return X, y
+--- solution
+def make_windows(series, length):
+    xs, ys = [], []
+    for i in range(len(series) - length):
+        xs.append(series[i:i + length])
+        ys.append(series[i + length])
+    X = torch.stack(xs).unsqueeze(-1)
+    y = torch.stack(ys).unsqueeze(-1)
+    return X, y
+--- tests
+s = torch.tensor([10., 20., 30., 40., 50.])
+X, y = make_windows(s, 3)
+check("5 values and length 3 give 2 windows", lambda: len(X) == 2 and len(y) == 2)
+check("The first window is 10, 20, 30", lambda: X[0].flatten().tolist() == [10, 20, 30])
+check("The targets are 40 and 50", lambda: y.flatten().tolist() == [40, 50], "The target comes right after the window.")
+check("X is [windows, length, 1] and y is [windows, 1]", lambda: tuple(X.shape) == (2, 3, 1) and tuple(y.shape) == (2, 1))
+--- hints
+`range(len(series) - length)`
+A window is `series[i:i + length]`. The end of a slice is not included, so the next value is `series[i + length]`.
+
+=== debug-time
+type: debug
+title: Debug: a model that knows the future
+block: data
+min: 5
+--- learn
+For a time series the test must look like real life: we know the past, and we predict the future.
+--- task
+The test error is wonderful, and the live system is bad. Fix the split. The last 20% of the windows are for testing.
+--- given
+import torch
+from sklearn.model_selection import train_test_split
+--- starter
+def split_series(X, y):
+    # X[0] is the oldest window, X[-1] is the newest
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, random_state=1)
+    return X_train, X_test, y_train, y_test
+--- solution
+def split_series(X, y):
+    # X[0] is the oldest window, X[-1] is the newest
+    cut = int(0.8 * len(X))
+    return X[:cut], X[cut:], y[:cut], y[cut:]
+--- tests
+t = torch.arange(50).float()
+a, b, c, d = split_series(t, t * 2)
+check("40 windows for training, 10 for testing", lambda: len(a) == 40 and len(b) == 10)
+check("All training windows are older than all test windows", lambda: a.max().item() < b.min().item(), f"The newest training window is {int(max(a.tolist()))}, the oldest test window is {int(min(b.tolist()))}.")
+check("Inputs and targets still match", lambda: near(b * 2, d) and near(a * 2, c))
+--- bugs
+The windows are split at random, without respect for time. | Training contains windows that are newer than test windows, and neighbouring windows overlap almost completely. The model has already seen the future of the test samples. This is leakage through time, so the test error is too low and says nothing about real forecasting. | Split by time: `cut = int(0.8 * len(X))`, train on `X[:cut]` and test on `X[cut:]`. (`shuffle=False` in `train_test_split` also works.)
+
+=== pad
+type: blanks
+title: Sessions of different length
+block: data
+min: 5
+mode: drag
+run: import torch; batch = [(torch.ones(3, 2), torch.tensor(1)), (torch.ones(5, 2), torch.tensor(0))]
+--- learn
+A tensor must be a full box. Sessions with 3 and 5 commands do not fit together, so we add zeros to the short one. This is **padding**.
+
+```
+[7, 2, 9]         ->  [7, 2, 9, 0, 0]
+[4, 4, 1, 6, 3]   ->  [4, 4, 1, 6, 3]
+```
+
+We also keep the real lengths. With them, `pack_padded_sequence` lets the RNN skip the zeros. A `collate_fn` is the function that the DataLoader uses to turn a list of samples into one batch.
+--- task
+Complete the collate function. `batch` is a list of (sequence, label) pairs.
+--- code
+from torch.nn.utils.rnn import pad_sequence
+
+def collate_fn(batch):
+    sequences, labels = zip(*batch)
+    lengths = torch.tensor([⟦len⟧(s) for s in sequences])
+    padded = ⟦pad_sequence⟧(sequences, batch_first=⟦True⟧, padding_value=⟦0⟧)
+    labels = torch.⟦stack⟧(labels)
+    return padded, lengths, labels
+
+padded, lengths, labels = collate_fn(batch)
+assert padded.shape == (2, 5, 2)
+--- extra
+False
+max
+flatten
+--- why
+`torch.stack` puts single tensors on top of each other and makes one tensor from them. It needs equal shapes, which is why the sequences need padding first.
+
+=== rnn-code
+type: code
+title: An RNN classifier
+block: model
+min: 7
+--- learn
+The class has the same two parts as an FFNN. The tools are now `nn.RNN` and one `nn.Linear`. The linear layer reads the hidden state, so its input size is `hidden_size`.
+--- task
+Write `RNNClassifier(input_size, hidden_size, n_classes)`. The input has shape [batch, seq_len, input_size]. Use the last hidden state.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class RNNClassifier(nn.Module):
+    def __init__(self, input_size, hidden_size, n_classes):
+        super().__init__()
+        # TODO: self.rnn and self.fc
+
+    def forward(self, x):
+        # TODO
+        return x
+--- solution
+class RNNClassifier(nn.Module):
+    def __init__(self, input_size, hidden_size, n_classes):
+        super().__init__()
+        self.rnn = nn.RNN(input_size, hidden_size, batch_first=True)
+        self.fc = nn.Linear(hidden_size, n_classes)
+
+    def forward(self, x):
+        out, h = self.rnn(x)
+        return self.fc(h[-1])
+--- tests
+m = RNNClassifier(5, 16, 3); x = torch.randn(4, 9, 5)
+check("The output has shape [4, 3]", lambda: tuple(m(x).shape) == (4, 3), "Use h[-1], not all of out.")
+check("It reads [batch, seq, features]", lambda: m.rnn.batch_first, "Set batch_first=True.")
+check("It uses the last hidden state", lambda: near(m(x), m.fc(m.rnn(x)[1][-1])))
+def early():
+    a = x.clone(); a[:, 0] = a[:, 0] + 3
+    return not near(m(a), m(x), 1e-7)
+check("The first time step still has an influence", early)
+--- hints
+`self.rnn = nn.RNN(input_size, hidden_size, batch_first=True)`
+`out, h = self.rnn(x)` and then `self.fc(h[-1])`
+
+=== debug-lstm
+type: debug
+title: Debug: from RNN to LSTM, in both directions
+block: model
+min: 7
+--- learn
+Two small changes, two new traps.
+
+- **LSTM** has a second memory, the cell state. It returns `out, (h, c)`, so `h` sits inside a pair.
+- **Bidirectional** reads the sequence forwards and backwards. The last forward state is `h[-2]` and the last backward state is `h[-1]`. We join them, so the linear layer gets `2 * hidden_size` numbers:
+
+```
+torch.cat((h[-2], h[-1]), dim=1)   # [batch, 2 * hidden]
+```
+--- task
+A colleague changed `nn.RNN` to a bidirectional `nn.LSTM` and forgot the rest. Fix the class.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class BiLSTM(nn.Module):
+    def __init__(self, input_size, hidden_size, n_classes):
+        super().__init__()
+        self.lstm = nn.LSTM(input_size, hidden_size, batch_first=True, bidirectional=True)
+        self.fc = nn.Linear(hidden_size, n_classes)
+
+    def forward(self, x):
+        out, h = self.lstm(x)
+        return self.fc(h[-1])
+--- solution
+class BiLSTM(nn.Module):
+    def __init__(self, input_size, hidden_size, n_classes):
+        super().__init__()
+        self.lstm = nn.LSTM(input_size, hidden_size, batch_first=True, bidirectional=True)
+        self.fc = nn.Linear(2 * hidden_size, n_classes)
+
+    def forward(self, x):
+        out, (h, c) = self.lstm(x)
+        both = torch.cat((h[-2], h[-1]), dim=1)
+        return self.fc(both)
+--- tests
+m = BiLSTM(4, 8, 3); x = torch.randn(5, 7, 4)
+check("The output has shape [5, 3]", lambda: tuple(m(x).shape) == (5, 3), "The LSTM returns out, (h, c). What is h[-1] when h is a pair?")
+def want():
+    h = m.lstm(x)[1][0]
+    return m.fc(torch.cat((h[-2], h[-1]), dim=1))
+check("Both directions are used", lambda: near(m(x), want()), "Join h[-2] and h[-1] along dim=1.")
+--- bugs
+The pair `(h, c)` of the LSTM is treated as if it were the hidden state. | `h[-1]` is then the cell state `c` with shape [2, batch, hidden]. The model uses the wrong memory and the output has an extra dimension. | Unpack it: `out, (h, c) = self.lstm(x)`.
+Only one direction is used, and the linear layer has the size of one direction. | The information from one reading direction is thrown away, so the bidirectional layer costs twice the parameters without its benefit. | Join both with `torch.cat((h[-2], h[-1]), dim=1)` and use `nn.Linear(2 * hidden_size, n_classes)`.

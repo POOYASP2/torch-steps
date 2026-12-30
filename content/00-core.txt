@@ -1,0 +1,1018 @@
+unit: core
+title: The shared skeleton
+sub: What every model in this course has in common. Learn it once and the other chapters become small changes.
+
+=== blocks
+type: order
+title: Five blocks, one program
+block: all
+min: 3
+--- learn
+Every training program in this course has the same five blocks. The network changes from chapter to chapter. The blocks do not.
+
+1. **Data**: what does the network eat?
+2. **Model**: which layers, and how does the data move through them?
+3. **Loss and optimizer**: what counts as an error, and who corrects it?
+4. **Training**: who learns, and from which data?
+5. **Evaluation**: how good is it on data it has never seen?
+
+The five colours of these blocks are the same on every page, so you always know which part of the program you are practising.
+--- task
+Drag each piece of code to its place, from the first line of the program to the last.
+--- diagram
+slot train_loader = DataLoader(...) || Data
+slot model = Net() || Model
+slot criterion, optimizer = ... || Loss and optimizer
+slot for epoch in range(num_epochs): ... || Training
+slot model.eval(); f1_score(...) || Evaluation
+--- why
+The optimizer is created after the model because it needs `model.parameters()`. The test set is used once, at the end.
+
+=== shapes
+type: quiz
+title: Reading shapes
+block: data
+min: 4
+--- learn
+A **tensor** is a box of numbers. Its **shape** says how many numbers there are along each dimension.
+
+```
+X = torch.tensor([[1., 2., 3.],
+                  [4., 5., 6.]])
+X.shape   # torch.Size([2, 3])
+```
+
+Here `X` has 2 rows and 3 columns. In a **batch**, one row is one sample and one column is one feature, so read `[2, 3]` as "2 samples, 3 features each".
+
+A linear layer `nn.Linear(3, 8)` changes only the last number: `[2, 3]` becomes `[2, 8]`.
+--- task
+Answer with the shape in your head before you look at the options.
+--- quiz
+Q: A batch holds 32 network flows. Each flow has 10 features. What is the shape of `X`?
+* [32, 10]
+- [10, 32]
+- [320]
+> Samples first, features last.
+Q: `X` has shape [32, 10]. What is the shape of `nn.Linear(10, 4)(X)`?
+- [10, 4]
+* [32, 4]
+- [32, 10, 4]
+> The layer replaces the last number, 10, with 4. The 32 samples stay.
+Q: The model must choose between 5 attack types. The batch has 32 flows. What is the shape of the output?
+- [32, 1]
+- [5, 32]
+* [32, 5]
+> One score (logit) per class, for every sample.
+Q: What is the shape of the labels `y` for that batch, when each label is a class number?
+* [32]
+- [32, 5]
+- [5]
+> One integer per sample. `CrossEntropyLoss` expects exactly this.
+
+=== dtypes
+type: blanks
+title: Two number types
+block: data
+min: 3
+mode: drag
+--- learn
+PyTorch is strict about number types.
+
+- **Features** are decimal numbers: `torch.float32`. The weights are float32 too, and the two must match.
+- **Class labels** are whole numbers: `torch.long`. A label is the position of the right class, so "class 1.7" has no meaning.
+
+```
+torch.tensor([0.5, 2.0], dtype=torch.float32)
+torch.tensor([0, 2, 1],  dtype=torch.long)
+```
+--- task
+Drag the right word into each gap.
+--- code
+X = torch.tensor(features, dtype=torch.⟦float32⟧)
+y = torch.tensor(labels, dtype=torch.⟦long⟧)
+
+dataset = ⟦TensorDataset⟧(X, y)
+train_loader = ⟦DataLoader⟧(dataset, batch_size=32, shuffle=⟦True⟧)
+--- extra
+False
+int8
+--- why
+`TensorDataset` keeps each row of `X` together with its label. `DataLoader` cuts the data into batches. We shuffle the training data, so that each epoch sees different batches.
+
+=== make-loader
+type: code
+title: From lists to a DataLoader
+block: data
+min: 6
+--- learn
+You have plain Python lists. The network needs tensors in batches. The path is always the same:
+
+lists → tensors → `TensorDataset` → `DataLoader`
+
+A loader gives one batch at a time. With 6 samples and `batch_size=4` you get two batches, one with 4 samples and one with 2. The last batch can be smaller. Remember this, it matters when we average the loss.
+--- task
+Finish `make_loader`. It gets a list of rows and a list of class labels, and returns a `DataLoader` that shuffles.
+--- given
+import torch
+from torch.utils.data import TensorDataset, DataLoader
+--- starter
+def make_loader(rows, labels, batch_size):
+    X = torch.tensor(rows, dtype=...)
+    y = torch.tensor(labels, dtype=...)
+    # TODO: build the dataset, then return a shuffled loader
+--- solution
+def make_loader(rows, labels, batch_size):
+    X = torch.tensor(rows, dtype=torch.float32)
+    y = torch.tensor(labels, dtype=torch.long)
+    dataset = TensorDataset(X, y)
+    return DataLoader(dataset, batch_size=batch_size, shuffle=True)
+--- tests
+rows = [[i, i * 10] for i in range(40)]
+labels = [i % 3 for i in range(40)]
+loader = make_loader(rows, labels, 16)
+check("It returns a loader", loader is not None and hasattr(loader, "__iter__"), "Did you write return?")
+batches = list(loader)
+check("40 samples in batches of 16 give 16, 16 and 8", lambda: [len(b[0]) for b in batches] == [16, 16, 8])
+check("Features are float32", lambda: batches[0][0].dtype == torch.float32)
+check("Labels are long", lambda: batches[0][1].dtype == torch.long)
+check("Every row keeps its own label", lambda: all(int(r[0]) % 3 == int(l) for X, y in batches for r, l in zip(X, y)))
+check("The order is shuffled", lambda: [int(r[0]) for X, y in batches for r in X] != list(range(40)), "Use shuffle=True.")
+--- hints
+The types are `torch.float32` for features and `torch.long` for labels.
+`TensorDataset(X, y)` first, then `DataLoader(dataset, batch_size=..., shuffle=True)`.
+
+=== argmax
+type: quiz
+title: argmax: where is the biggest number?
+block: eval
+min: 4
+--- learn
+For every sample the model gives one score per class. The predicted class is the **position** of the biggest score.
+
+```
+scores = torch.tensor([2.0, 7.0, 1.0])
+scores.max()      # 7.0  the biggest number
+scores.argmax()   # 1    where it is
+```
+
+For a batch we need one answer per row, so we add `dim=1`: walk across the columns of each row.
+
+```
+logits = torch.tensor([[2.0, 7.0, 1.0],
+                       [5.0, 0.0, 3.0]])
+logits.argmax(dim=1)   # tensor([1, 0])
+```
+
+You may also see `_, predicted = torch.max(logits, 1)`. It returns the biggest values and their positions. The positions are the same as `argmax`.
+--- task
+The classes are 0 = benign, 1 = scan, 2 = botnet.
+--- quiz
+Q: `torch.tensor([0.1, 0.3, 4.0]).argmax()` gives
+- 4.0
+* 2
+- 3
+> argmax gives the position, and positions start at 0.
+Q: `logits` has shape [32, 3]. What is the shape of `logits.argmax(dim=1)`?
+- [3]
+* [32]
+- [32, 3]
+> One predicted class for each of the 32 samples.
+Q: What does `logits.argmax(dim=0)` do by mistake?
+* It finds, for each class, the sample with the highest score
+- It gives the same answer, only slower
+- It gives the probabilities
+> dim=0 walks down the rows, so it compares samples with each other.
+Q: Do we need softmax before argmax?
+- Yes, because logits can be negative
+* No, softmax keeps the order, so the biggest logit is also the biggest probability
+> Softmax changes the values and not their order.
+
+=== accuracy
+type: code
+title: Predictions and accuracy
+block: eval
+min: 5
+--- learn
+Comparing two tensors gives `True` or `False` for each position:
+
+```
+torch.tensor([1, 0, 2]) == torch.tensor([1, 0, 0])
+# tensor([ True,  True, False])
+```
+
+Turn it into 1 and 0 with `.float()`, take the mean, and you have the accuracy: 2 right out of 3 = 0.67. `.item()` takes the plain Python number out of the tensor.
+--- task
+Write `accuracy(logits, y)`. It returns a normal Python number between 0 and 1.
+--- given
+import torch
+--- starter
+def accuracy(logits, y):
+    predicted = ...          # one class per row
+    # TODO
+--- solution
+def accuracy(logits, y):
+    predicted = logits.argmax(dim=1)
+    return (predicted == y).float().mean().item()
+--- tests
+L = torch.tensor([[2., 7., 1.], [5., 0., 3.], [0., 1., 9.], [3., 2., 1.]])
+check("3 right out of 4 gives 0.75", lambda: near(accuracy(L, torch.tensor([1, 0, 2, 1])), 0.75))
+check("All right gives 1", lambda: near(accuracy(L, torch.tensor([1, 0, 2, 0])), 1))
+check("It is a Python number, not a tensor", lambda: isinstance(accuracy(L, torch.tensor([1, 0, 2, 1])), float), "Finish with .item()")
+--- hints
+`logits.argmax(dim=1)` gives one class per row.
+`(predicted == y).float().mean().item()`
+
+=== step-order
+type: order
+title: The five lines of training
+block: train
+min: 3
+--- learn
+Training is like correcting homework, one batch at a time.
+
+1. `optimizer.zero_grad()`: wipe the old corrections.
+2. `outputs = model(X)`: the model answers. This is the **forward pass**.
+3. `loss = criterion(outputs, y)`: how wrong is it? One number.
+4. `loss.backward()`: compute the **gradient** of the loss for every weight. No weight has changed yet.
+5. `optimizer.step()`: now change the weights, using the gradients.
+--- task
+Put the five lines in order. Two pieces do not belong here.
+--- diagram
+group for X, y in train_loader:
+  slot optimizer.zero_grad() || old gradients gone
+  slot outputs = model(X) || forward pass
+  slot loss = criterion(outputs, y) || how wrong?
+  slot loss.backward() || compute gradients
+  slot optimizer.step() || change weights
+--- extra
+model.eval()
+optimizer.backward()
+--- why
+`backward()` belongs to the **loss**, and `step()` belongs to the **optimizer**. The professor's NER lab writes `zero_grad()` at the end of the step. That is also correct, because the gradients are still empty at the next `backward()`.
+
+=== who-changes
+type: sort
+title: Who changes what?
+block: train
+min: 3
+--- learn
+Each weight `w` has a box next to it, called `w.grad`. The box holds the gradient. Only two things are ever stored, so for each line ask: does it touch the **weight**, or the **box**?
+
+| line | `w` | `w.grad` |
+|---|---|---|
+| before the step | 1.00 | empty |
+| after `backward()` | 1.00 | 0.50 |
+| after `step()` with lr = 0.1 | 0.95 | 0.50 |
+| after `zero_grad()` | 0.95 | empty |
+--- task
+Sort the lines by what they change.
+--- bins
+Changes the gradient box
+- loss.backward()
+- optimizer.zero_grad()
+Changes the weights
+- optimizer.step()
+Changes neither
+- outputs = model(X)
+- loss = criterion(outputs, y)
+- model.eval()
+--- why
+Backpropagation computes gradients. It does not update weights. This sentence is a favourite True/False trap.
+
+=== lab-step
+type: lab
+title: Bug lab: break the training step
+block: train
+min: 9
+--- learn
+Finding a bug earns part of the points. The rest is the **effect**: what happens to the weights and the loss because of this bug?
+
+Here you can see it. The lab trains a small network on 400 points (two classes, one inside the other), with your bug switched on. The dashed line is the correct program.
+--- task
+Try every bug. Before you press Run, say what you expect the loss curve to do.
+--- options
+ok | No bug | The loss goes down because each step moves the weights a little against the gradient.
+nozero | No zero_grad() | Gradients of all earlier batches are added together, so each step is too big and follows old directions. At first this can even look faster. Then the loss jumps up and down and training becomes unstable.
+nobackward | No loss.backward() | The gradient boxes stay empty. step() has nothing to use, so the weights never change and the loss stays flat.
+stepfirst | step() before backward() | zero_grad() has just emptied the boxes, so step() finds nothing. Then backward() fills them and the next zero_grad() empties them again. The weights never change.
+norelu | No ReLU between the layers | Two linear layers without an activation are one linear layer. The model can only draw a straight line, so the loss stops at a high value.
+highlr | Learning rate 100 times bigger | Every step jumps over the minimum. The loss swings and may not go down at all.
+--- given
+import numpy as np, torch, torch.nn as nn
+from torch.utils.data import TensorDataset, DataLoader
+
+def experiment(bug, epochs=25):
+    torch.manual_seed(1)
+    a = torch.rand(400) * 6.283
+    y = (torch.rand(400) > 0.5).long()
+    r = 0.4 + 0.6 * y.float() + 0.1 * torch.randn(400)
+    X = torch.stack([r * torch.tensor(np.cos(a.numpy())), r * torch.tensor(np.sin(a.numpy()))], dim=1)
+    loader = DataLoader(TensorDataset(X, y), batch_size=40, shuffle=True)
+    middle = [] if bug == "norelu" else [nn.ReLU()]
+    model = nn.Sequential(nn.Linear(2, 16), *middle, nn.Linear(16, 2))
+    criterion = nn.CrossEntropyLoss()
+    optimizer = torch.optim.SGD(model.parameters(), lr=30.0 if bug == "highlr" else 0.3)
+    curve = []
+    for epoch in range(epochs):
+        total = 0
+        for xb, yb in loader:
+            if bug != "nozero": optimizer.zero_grad()
+            loss = criterion(model(xb), yb)
+            if bug == "stepfirst": optimizer.step()
+            if bug != "nobackward": loss.backward()
+            if bug != "stepfirst": optimizer.step()
+            total += loss.item() * len(xb)
+        curve.append(total / 400)
+    return curve
+--- why
+Three different bugs can give a similar flat line, so always read the code and explain the path: line → gradient box → weights → loss.
+
+=== step-blanks
+type: blanks
+title: The training step, from the keyboard
+block: train
+min: 4
+mode: type
+--- learn
+The same five lines again. This time you type the missing words. Say the reason for each line while you type it.
+--- task
+Fill every gap.
+--- code
+model.⟦train⟧()
+for X, y in train_loader:
+    optimizer.⟦zero_grad⟧()
+    outputs = ⟦model⟧(X)
+    loss = ⟦criterion⟧(outputs, ⟦y⟧)
+    loss.⟦backward⟧()
+    ⟦optimizer⟧.step()
+--- why
+The order inside `criterion` matters: the model's output first, the true labels second.
+
+=== train-epoch
+type: code
+title: Train for one epoch
+block: train
+min: 8
+--- learn
+One **epoch** means the model has seen all training data once. We also want to know the average loss of the epoch.
+
+`criterion` already returns the mean of one batch. Batches can have different sizes, so we give each batch its weight:
+
+```
+batch 1: loss 0.9, 4 samples  ->  0.9 * 4 = 3.6
+batch 2: loss 0.3, 2 samples  ->  0.3 * 2 = 0.6
+epoch loss = (3.6 + 0.6) / 6 = 0.70
+```
+
+`loss.item()` gives the plain number. `len(X)` is the number of samples in the batch.
+--- task
+Write `train_one_epoch`. Set the right mode, do the five lines for every batch, and return the average loss per sample.
+--- given
+import torch
+--- starter
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    # TODO: training mode
+    total, count = 0.0, 0
+    for X, y in train_loader:
+        # TODO: the five lines
+
+        total += loss.item() * len(X)
+        count += len(X)
+    return total / count
+--- solution
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    model.train()
+    total, count = 0.0, 0
+    for X, y in train_loader:
+        optimizer.zero_grad()
+        outputs = model(X)
+        loss = criterion(outputs, y)
+        loss.backward()
+        optimizer.step()
+
+        total += loss.item() * len(X)
+        count += len(X)
+    return total / count
+--- tests
+s = Spy()
+s.model.eval()
+value = train_one_epoch(s.model, s.train_loader, s.criterion, s.optimizer)
+w, hist = s.reference()
+check("The model is in training mode", lambda: all(f[2] for f in s.forwards()), "Call model.train() before the loop.")
+check("One optimizer step per batch", lambda: len(s.steps()) == 3)
+check("Every step has gradients to use", lambda: all(e[1] for e in s.steps()), "backward() must come before step(), and after zero_grad().")
+check("The weights are the ones a correct loop gives", lambda: near(s.weights(), w), "Is something left over from the batch before?")
+check("It returns the average loss per sample", lambda: near(value, hist[0][0]))
+--- hints
+`model.train()` goes before the loop.
+zero_grad, forward, criterion, backward, step.
+
+=== debug-zero
+type: debug
+title: Debug: the loss jumps up and down
+block: train
+min: 6
+--- learn
+For every bug, use the same three sentences:
+
+1. **What**: which line is wrong or missing?
+2. **Effect**: what happens to the gradients, then to the weights, then to the result? Do not stop halfway.
+3. **Fix**: the corrected line.
+--- task
+A colleague says: "The first batch is fine. After that the loss jumps up and down, and more epochs make it worse." Fix the function.
+--- given
+import torch
+--- starter
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    model.train()
+    for X, y in train_loader:
+        outputs = model(X)
+        loss = criterion(outputs, y)
+        loss.backward()
+        optimizer.step()
+--- solution
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    model.train()
+    for X, y in train_loader:
+        optimizer.zero_grad()
+        outputs = model(X)
+        loss = criterion(outputs, y)
+        loss.backward()
+        optimizer.step()
+--- tests
+s = Spy()
+train_one_epoch(s.model, s.train_loader, s.criterion, s.optimizer)
+w, _ = s.reference()
+check("Three batches, three steps", lambda: len(s.steps()) == 3)
+check("Each step uses only its own batch", lambda: near(s.weights(), w), "After batch 2, w.grad holds batch 1 + batch 2.")
+--- bugs
+`optimizer.zero_grad()` is missing. | `backward()` **adds** to `w.grad`, so the box holds the sum of all earlier batches. Each step becomes larger and partly follows old gradients. The weights are updated wrongly and training is unstable. | Call `optimizer.zero_grad()` at the start of each batch, before `backward()`.
+
+=== debug-step
+type: debug
+title: Debug: a model that never learns
+block: train
+min: 6
+--- learn
+Follow the gradient box line by line and write down when it is empty and when it is full. That small table finds this kind of bug every time.
+--- task
+The loss is exactly the same after 100 epochs. There is no error message. Find out why and fix it.
+--- given
+import torch
+--- starter
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    model.train()
+    for X, y in train_loader:
+        optimizer.zero_grad()
+        outputs = model(X)
+        loss = criterion(outputs, y)
+        optimizer.step()
+        loss.backward()
+--- solution
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    model.train()
+    for X, y in train_loader:
+        optimizer.zero_grad()
+        outputs = model(X)
+        loss = criterion(outputs, y)
+        loss.backward()
+        optimizer.step()
+--- tests
+s = Spy()
+train_one_epoch(s.model, s.train_loader, s.criterion, s.optimizer)
+w, _ = s.reference()
+check("The weights change", lambda: not near(s.weights(), s.start), "When step() runs, is there anything in w.grad?")
+check("Every step has gradients to use", lambda: all(e[1] for e in s.steps()))
+check("The weights are the ones a correct loop gives", lambda: near(s.weights(), w))
+--- bugs
+`optimizer.step()` runs before `loss.backward()`. | `zero_grad()` has just emptied the gradients, so `step()` finds nothing to use and changes no weight. `backward()` then fills the gradients, but the next `zero_grad()` deletes them. The weights stay at their random start values, the loss stays flat, and the model only guesses. | Swap the two lines: first `loss.backward()`, then `optimizer.step()`.
+
+=== memory-epoch
+type: memory
+title: From memory: train_one_epoch
+block: train
+min: 7
+--- learn
+Close your notes. Think of the homework story and let the lines follow: wipe, answer, compare, compute corrections, apply them.
+--- task
+Write `train_one_epoch(model, train_loader, criterion, optimizer)` from an empty page. It trains for one epoch in the right mode. It does not need to return anything.
+--- given
+import torch
+--- starter
+
+--- solution
+def train_one_epoch(model, train_loader, criterion, optimizer):
+    model.train()
+    for X, y in train_loader:
+        optimizer.zero_grad()
+        outputs = model(X)
+        loss = criterion(outputs, y)
+        loss.backward()
+        optimizer.step()
+--- tests
+s = Spy()
+s.model.eval()
+train_one_epoch(s.model, s.train_loader, s.criterion, s.optimizer)
+w, _ = s.reference()
+check("The model is in training mode", lambda: s.forwards() and all(f[2] for f in s.forwards()), "model.train()")
+check("One step per batch, each with gradients", lambda: [e[1] for e in s.steps()] == [True] * 3)
+check("The weights are the ones a correct loop gives", lambda: near(s.weights(), w), "Is every batch starting with empty gradients?")
+
+=== switches
+type: sort
+title: Two switches: eval() and no_grad()
+block: eval
+min: 4
+--- learn
+These two look similar and do different jobs.
+
+- `model.eval()` changes how two **layers** behave. Dropout stops dropping. BatchNorm uses the averages it saved during training, not the averages of the current batch. `model.train()` switches both back.
+- `with torch.no_grad():` stops PyTorch from recording what it needs for `backward()`. The predictions are the same, but you use less memory and time.
+
+Neither one changes a weight. Weights change only in `optimizer.step()`.
+--- task
+Which switch is responsible?
+--- bins
+model.eval()
+- Dropout keeps every neuron
+- BatchNorm uses its saved averages
+- Predictions no longer change from run to run
+torch.no_grad()
+- No graph is stored for backward()
+- Less memory during validation
+Neither of them
+- The weights stay frozen even if you call optimizer.step()
+- The labels are removed from the batch
+--- why
+Without `eval()` the predictions are wrong or random. Without `no_grad()` they are right, only slower. That difference is worth a sentence in the exam.
+
+=== epoch-map
+type: order
+title: One epoch, with validation
+block: train
+min: 4
+--- learn
+After each training epoch we test the model on the **validation set**. It is like a practice exam: we look at the result, and we do not learn from it.
+
+So validation keeps only two of the five lines, the forward pass and the loss.
+--- task
+Build one full epoch. Three pieces are traps.
+--- diagram
+group for epoch in range(num_epochs):
+  slot model.train() || Dropout on
+  group for X, y in train_loader:
+    slot zero_grad, forward, loss, backward, step || learning
+  slot model.eval() || Dropout off
+  group with torch.no_grad():
+    group for X, y in val_loader:
+      slot forward, loss || only looking
+  slot compare val_loss with the best so far || early stopping
+--- extra
+forward, loss, backward, step
+compare train_loss with the best so far
+optimizer.eval()
+--- why
+`model.train()` is inside the epoch loop. If it were outside, the model would stay in evaluation mode from the second epoch on.
+
+=== eval-blanks
+type: blanks
+title: The evaluation loop
+block: eval
+min: 4
+mode: type
+--- learn
+Four steps: switch the mode, stop recording, predict, collect.
+
+`all_preds.extend([1, 0])` adds the elements one by one to a list, so after the loop you have one long list with the prediction for each sample.
+--- task
+Fill the gaps so that this evaluates a classifier.
+--- code
+model.⟦eval⟧()
+all_preds, all_labels = [], []
+with torch.⟦no_grad⟧():
+    for X, y in ⟦test_loader⟧:
+        outputs = model(X)
+        preds = outputs.⟦argmax⟧(dim=⟦1|-1⟧)
+        all_preds.extend(preds.tolist())
+        all_labels.extend(⟦y⟧.tolist())
+print(f1_score(all_labels, all_preds, average="⟦macro⟧"))
+--- why
+scikit-learn metrics take the true labels first and the predictions second. Macro-F1 gives every class the same weight, so a rare attack counts as much as the benign class.
+
+=== eval-loss
+type: code
+title: Validation loss
+block: eval
+min: 7
+--- learn
+The validation loop is the training loop with three lines removed: no `zero_grad`, no `backward`, no `step`. Add the two switches around it.
+--- task
+Write `validate`. It returns the average loss per sample on the validation set and leaves the weights untouched.
+--- given
+import torch
+--- starter
+def validate(model, val_loader, criterion):
+    total, count = 0.0, 0
+    # TODO
+
+    return total / count
+--- solution
+def validate(model, val_loader, criterion):
+    total, count = 0.0, 0
+    model.eval()
+    with torch.no_grad():
+        for X, y in val_loader:
+            outputs = model(X)
+            loss = criterion(outputs, y)
+            total += loss.item() * len(X)
+            count += len(X)
+    return total / count
+--- tests
+s = Spy()
+value = validate(s.model, s.val_loader, s.criterion)
+with torch.no_grad():
+    want = s.criterion(s.model.fc(s.Xv), s.yv).item()
+check("The model is in evaluation mode", lambda: s.forwards() and not any(f[2] for f in s.forwards()), "model.eval()")
+check("No gradients are recorded", lambda: not any(f[3] for f in s.forwards()), "with torch.no_grad():")
+check("The weights did not change", lambda: near(s.weights(), s.start, 1e-7))
+check("It returns the average loss per sample", lambda: near(value, want), "Multiply each batch loss by len(X), then divide by the number of samples.")
+--- hints
+Start with `model.eval()`, then `with torch.no_grad():` around the loop.
+`total += loss.item() * len(X)` and `count += len(X)`
+
+=== debug-val
+type: debug
+title: Debug: validation that is too good
+block: eval
+min: 7
+--- learn
+Validation data must give an honest answer to one question: how does the model do on data it did **not** learn from?
+--- task
+The validation loss is always a little lower than expected. On the test set the model is clearly worse. There are two mistakes in this function.
+--- given
+import torch
+--- starter
+def validate(model, val_loader, criterion, optimizer):
+    total, count = 0.0, 0
+    model.train()
+    for X, y in val_loader:
+        optimizer.zero_grad()
+        loss = criterion(model(X), y)
+        loss.backward()
+        optimizer.step()
+        total += loss.item() * len(X)
+        count += len(X)
+    return total / count
+--- solution
+def validate(model, val_loader, criterion, optimizer):
+    total, count = 0.0, 0
+    model.eval()
+    with torch.no_grad():
+        for X, y in val_loader:
+            loss = criterion(model(X), y)
+            total += loss.item() * len(X)
+            count += len(X)
+    return total / count
+--- tests
+s = Spy()
+validate(s.model, s.val_loader, s.criterion, s.optimizer)
+check("The weights did not change", lambda: near(s.weights(), s.start, 1e-7), "Validation must not learn.")
+check("The model is in evaluation mode", lambda: not any(f[2] for f in s.forwards()))
+check("No gradients are recorded", lambda: not any(f[3] for f in s.forwards()), "Use torch.no_grad().")
+--- bugs
+`backward()` and `optimizer.step()` run on the validation data. | The weights are updated with validation samples, so the model learns the data that should test it. The validation loss is too optimistic, it no longer shows generalisation, and early stopping or model selection based on it chooses the wrong model. | Remove `zero_grad`, `backward` and `step`, and wrap the loop in `with torch.no_grad():`.
+`model.train()` is used in place of `model.eval()`. | Dropout still removes random neurons and BatchNorm uses the statistics of the current batch, so the predictions are noisy and the score changes from run to run. | Call `model.eval()` before the loop.
+
+=== debug-mode
+type: debug
+title: Debug: Dropout works for one epoch only
+block: train
+min: 7
+--- learn
+`train()` and `eval()` are one switch with two positions. The switch stays where you leave it.
+
+| moment | switch |
+|---|---|
+| after `model.train()` | train |
+| after `model.eval()` | eval |
+| next epoch, nobody touches it | still **eval** |
+--- task
+This model has Dropout, but it overfits as if Dropout were not there. Nothing crashes. Fix it.
+--- given
+import torch
+--- starter
+def fit(model, train_loader, val_loader, criterion, optimizer, num_epochs):
+    model.train()
+    for epoch in range(num_epochs):
+        for X, y in train_loader:
+            optimizer.zero_grad()
+            loss = criterion(model(X), y)
+            loss.backward()
+            optimizer.step()
+        model.eval()
+        with torch.no_grad():
+            for X, y in val_loader:
+                val_loss = criterion(model(X), y)
+--- solution
+def fit(model, train_loader, val_loader, criterion, optimizer, num_epochs):
+    for epoch in range(num_epochs):
+        model.train()
+        for X, y in train_loader:
+            optimizer.zero_grad()
+            loss = criterion(model(X), y)
+            loss.backward()
+            optimizer.step()
+        model.eval()
+        with torch.no_grad():
+            for X, y in val_loader:
+                val_loss = criterion(model(X), y)
+--- tests
+s = Spy()
+fit(s.model, s.train_loader, s.val_loader, s.criterion, s.optimizer, 3)
+f = s.forwards("train")
+check("Epoch 1 trains in training mode", lambda: all(e[2] for e in f[:3]))
+check("Epochs 2 and 3 train in training mode too", lambda: len(f) == 9 and all(e[2] for e in f[3:]), "Where is the switch when epoch 2 starts?")
+check("Validation still runs in evaluation mode", lambda: s.forwards("val") and not any(e[2] for e in s.forwards("val")))
+--- bugs
+`model.train()` is called once, before the epoch loop. | After the first validation the model stays in evaluation mode. From epoch 2 on, Dropout is off and BatchNorm no longer updates its averages during training. The regularisation is lost, so the model overfits. | Move `model.train()` inside the epoch loop, before the training batches.
+
+=== patience
+type: code
+title: Early stopping, on paper first
+block: train
+min: 8
+--- learn
+Early stopping asks after each epoch: is the **validation loss** a new best?
+
+- Yes: save it as `best`, and set the counter to 0.
+- No: counter + 1. When the counter reaches `patience`, stop.
+
+With `patience = 2`:
+
+| epoch | val loss | best | counter |
+|---|---|---|---|
+| 0 | 0.90 | 0.90 | 0 |
+| 1 | 0.60 | 0.60 | 0 |
+| 2 | 0.65 | 0.60 | 1 |
+| 3 | 0.62 | 0.60 | 2, stop |
+
+`float("inf")` is a good first value for `best`, because every real loss is smaller.
+--- task
+Write `stop_epoch(val_losses, patience)`. It returns the number of the epoch where training stops. If it never stops early, return the last epoch.
+--- given
+import torch
+--- starter
+def stop_epoch(val_losses, patience):
+    best = float("inf")
+    counter = 0
+    for epoch, val_loss in enumerate(val_losses):
+        # TODO
+        pass
+    return epoch
+--- solution
+def stop_epoch(val_losses, patience):
+    best = float("inf")
+    counter = 0
+    for epoch, val_loss in enumerate(val_losses):
+        if val_loss < best:
+            best = val_loss
+            counter = 0
+        else:
+            counter += 1
+            if counter >= patience:
+                return epoch
+    return epoch
+--- tests
+check("The example from the table stops at epoch 3", lambda: stop_epoch([.9, .6, .65, .62, .3], 2) == 3)
+check("A new best resets the counter", lambda: stop_epoch([.9, .95, .8, .85, .7, .75, .76], 2) == 6, "Set counter = 0 when there is a new best.")
+check("Patience 1 stops at the first bad epoch", lambda: stop_epoch([.5, .4, .41, .1], 1) == 2)
+check("No stop: return the last epoch", lambda: stop_epoch([.5, .4, .3], 2) == 2)
+--- hints
+Compare with `best`, not with the epoch before.
+In the else branch: `counter += 1`, then `if counter >= patience: return epoch`.
+
+=== debug-best
+type: debug
+title: Debug: the best model that is not the best
+block: train
+min: 8
+--- learn
+Early stopping stops a few epochs **after** the best one. So we keep a copy of the model from the best epoch.
+
+In Python, `best = model` does not copy. It gives a second name to the same model:
+
+```
+a = [1, 2]
+b = a             # same list, two names
+c = deepcopy(a)   # a real copy
+a.append(3)
+b   # [1, 2, 3]
+c   # [1, 2]
+```
+--- task
+`fit` should return the model from the epoch with the lowest validation loss. It returns the model of the last epoch. Fix it.
+--- given
+import torch
+from copy import deepcopy
+--- starter
+def fit(model, epochs, train_epoch, validate):
+    # train_epoch(model) trains for one epoch, validate(model) returns the validation loss
+    best_loss = float("inf")
+    best_model = model
+    for epoch in range(epochs):
+        train_epoch(model)
+        val_loss = validate(model)
+        if val_loss < best_loss:
+            best_loss = val_loss
+            best_model = model
+    return best_model
+--- solution
+def fit(model, epochs, train_epoch, validate):
+    # train_epoch(model) trains for one epoch, validate(model) returns the validation loss
+    best_loss = float("inf")
+    best_model = deepcopy(model)
+    for epoch in range(epochs):
+        train_epoch(model)
+        val_loss = validate(model)
+        if val_loss < best_loss:
+            best_loss = val_loss
+            best_model = deepcopy(model)
+    return best_model
+--- tests
+def scenario(losses):
+    m = nn.Linear(1, 1)
+    state = {"e": 0}
+    def train_epoch(model):
+        state["e"] += 1
+        with torch.no_grad():
+            model.weight.fill_(float(state["e"]))
+    best = fit(m, len(losses), train_epoch, lambda model: losses[state["e"] - 1])
+    return best.weight.item(), best is m
+check("The lowest loss is in epoch 2, so we get the weights of epoch 2", lambda: scenario([.9, .3, .5, .7])[0] == 2, "Is best_model a copy, or a second name for model?")
+check("It works when the last epoch is the best", lambda: scenario([.9, .8, .1])[0] == 3)
+check("The result is a separate copy", lambda: scenario([.9, .3, .5])[1] is False)
+--- bugs
+`best_model = model` does not make a copy. | Both names point to the same object. Training goes on and changes it, so at the end `best_model` holds the weights of the last epoch, which may already be overfitted. The work of early stopping is lost. | Save a real copy when there is a new best: `best_model = deepcopy(model)`.
+
+=== debug-monitor
+type: debug
+title: Debug: early stopping that never stops
+block: train
+min: 6
+--- learn
+In overfitting the training loss keeps going down while the validation loss goes up. Which of the two can tell you when to stop?
+--- task
+Patience is 2 and the validation loss rises from epoch 3 on, but training always runs to the end. Fix the function.
+--- given
+import torch
+--- starter
+def early_stopping(train_losses, val_losses, patience):
+    """Returns (best_epoch, last_epoch)."""
+    best, best_epoch, counter = float("inf"), 0, 0
+    for epoch in range(len(val_losses)):
+        if train_losses[epoch] < best:
+            best, best_epoch, counter = train_losses[epoch], epoch, 0
+        else:
+            counter += 1
+            if counter >= patience:
+                break
+    return best_epoch, epoch
+--- solution
+def early_stopping(train_losses, val_losses, patience):
+    """Returns (best_epoch, last_epoch)."""
+    best, best_epoch, counter = float("inf"), 0, 0
+    for epoch in range(len(val_losses)):
+        if val_losses[epoch] < best:
+            best, best_epoch, counter = val_losses[epoch], epoch, 0
+        else:
+            counter += 1
+            if counter >= patience:
+                break
+    return best_epoch, epoch
+--- tests
+tr = [.9, .7, .5, .4, .3, .2, .1]
+va = [.95, .8, .6, .65, .7, .8, .9]
+check("Best epoch is 2", lambda: early_stopping(tr, va, 2)[0] == 2, "Which curve shows overfitting?")
+check("Training stops at epoch 4", lambda: early_stopping(tr, va, 2)[1] == 4)
+check("Noisy training loss does not stop it", lambda: early_stopping([.5, .6, .7, .8], [.9, .8, .7, .6], 2) == (3, 3))
+--- bugs
+Early stopping watches the training loss. | The training loss keeps falling even while the model memorises the training data, so the counter stays at 0 and training does not stop. The saved model is an overfitted one that is worse on new data. | Monitor the validation loss: compare `val_losses[epoch]` with `best` and store it.
+
+=== memory-eval
+type: memory
+title: From memory: evaluation with macro-F1
+block: eval
+min: 8
+--- learn
+This is a short piece that you should be able to write without help. Keep the picture: switch, stop recording, predict, collect, score.
+--- task
+Write `evaluate(model, loader)`. It returns the macro-F1 of the model on the data in `loader`. `f1_score` is already imported.
+--- given
+import torch
+from sklearn.metrics import f1_score
+--- starter
+
+--- solution
+def evaluate(model, loader):
+    model.eval()
+    preds, labels = [], []
+    with torch.no_grad():
+        for X, y in loader:
+            preds.extend(model(X).argmax(dim=1).tolist())
+            labels.extend(y.tolist())
+    return f1_score(labels, preds, average="macro")
+--- tests
+from sklearn.metrics import f1_score as f1_
+s = Spy(n=30)
+got = evaluate(s.model, s.val_loader)
+with torch.no_grad():
+    p = s.model.fc(s.Xv).argmax(dim=1).tolist()
+check("Evaluation mode", lambda: s.forwards() and not any(f[2] for f in s.forwards()), "model.eval()")
+check("No gradients are recorded", lambda: not any(f[3] for f in s.forwards()), "with torch.no_grad():")
+check("All batches are used", lambda: len(s.forwards()) == len(s.val_loader), "Collect the predictions of every batch.")
+check("It returns the macro-F1", lambda: near(got, f1_(s.yv.tolist(), p, average="macro")), "Use average='macro' and put the true labels first.")
+
+=== memory-fit
+type: memory
+title: From memory: the whole loop
+block: train
+min: 14
+--- learn
+You have written every part of this. Now put them together. Start with comments for the parts (train, validate, compare, stop) and fill them one after the other.
+--- task
+Write `fit(model, train_loader, val_loader, criterion, optimizer, num_epochs, patience)`:
+
+- train and validate in every epoch,
+- keep a **copy** of the model with the lowest validation loss,
+- stop when there was no new best for `patience` epochs,
+- return the best model.
+--- given
+import torch
+from copy import deepcopy
+--- starter
+def fit(model, train_loader, val_loader, criterion, optimizer, num_epochs, patience):
+    # train
+
+    # validate
+
+    # new best? copy. otherwise count.
+
+    pass
+--- solution
+def fit(model, train_loader, val_loader, criterion, optimizer, num_epochs, patience):
+    best_loss, best_model, counter = float("inf"), deepcopy(model), 0
+    for epoch in range(num_epochs):
+        # train
+        model.train()
+        for X, y in train_loader:
+            optimizer.zero_grad()
+            loss = criterion(model(X), y)
+            loss.backward()
+            optimizer.step()
+
+        # validate
+        model.eval()
+        val_loss, count = 0.0, 0
+        with torch.no_grad():
+            for X, y in val_loader:
+                val_loss += criterion(model(X), y).item() * len(X)
+                count += len(X)
+        val_loss /= count
+
+        # new best? copy. otherwise count.
+        if val_loss < best_loss:
+            best_loss, best_model, counter = val_loss, deepcopy(model), 0
+        else:
+            counter += 1
+            if counter >= patience:
+                break
+    return best_model
+--- tests
+s = Spy()
+best = fit(s.model, s.train_loader, s.val_loader, s.criterion, s.optimizer, 3, 5)
+tf, vf = s.forwards("train"), s.forwards("val")
+w, hist = s.reference(3)
+check("It trains on every batch in every epoch", lambda: len(tf) == 9 and len(s.steps()) == 9)
+check("Training always runs in training mode", lambda: tf and all(e[2] for e in tf))
+check("Validation runs in evaluation mode without gradients", lambda: vf and not any(e[2] or e[3] for e in vf))
+check("The weights are the ones a correct loop gives", lambda: near(s.weights(), w), "Check the five training lines.")
+check("The best model is a separate copy", lambda: best is not None and best is not s.model, "Use deepcopy(model).")
+s2 = Spy(lr=40.0)
+b2 = fit(s2.model, s2.train_loader, s2.val_loader, s2.criterion, s2.optimizer, 12, 2)
+_, h2 = s2.reference(12)
+v = [h[1] for h in h2]
+def expected():
+    top, c = float("inf"), 0
+    for e, x in enumerate(v):
+        if x < top: top, c, be = x, 0, e
+        else:
+            c += 1
+            if c >= 2: break
+    return e, be
+e, be = expected()
+check("It stops when patience runs out", lambda: len(s2.steps()) == 3 * (e + 1), f"With these validation losses the last epoch should be number {e}.")
+check("It returns the model of the best epoch", lambda: near(b2.fc.weight, s2.reference(be + 1)[0], 1e-2))
+--- hints
+Before the loop: `best_loss, best_model, counter = float("inf"), deepcopy(model), 0`.
+Training part: `model.train()` and the five lines. Validation part: `model.eval()`, `torch.no_grad()`, average the loss.
+New best: copy the model and reset the counter. Otherwise add one, and break when it reaches `patience`.

@@ -1,0 +1,303 @@
+unit: basics
+title: Deep learning fundamentals
+sub: One neuron, activations, losses and gradient descent, in code.
+chapter: 1
+
+=== neuron-map
+type: order
+title: Inside one neuron
+block: model
+min: 3
+--- learn
+A neuron is a small voter. It multiplies each input by a **weight** (how important is this input?), adds a **bias**, and gets one number, the **logit** `z`. The **sigmoid** turns `z` into a probability between 0 and 1.
+
+Example with two inputs: `x = [2, 1]`, `w = [0.5, -1]`, `b = 1`
+
+`z = 2·0.5 + 1·(-1) + 1 = 1`, and `sigmoid(1) = 0.73`
+--- task
+Build the path from the input to the error.
+--- diagram
+slot x || the features
+slot z = w · x + b || logit
+slot p = sigmoid(z) || probability
+slot loss(p, y) || error
+--- extra
+argmax(w)
+p = relu(y)
+--- why
+Everything before the sigmoid is linear. Remember the word **logit**: it is the score before sigmoid or softmax.
+
+=== neuron-code
+type: code
+title: One neuron with tensors
+block: model
+min: 5
+--- learn
+`X @ w` multiplies every row of `X` with `w` and adds up the results. That is `w · x` for all samples at once.
+
+```
+X = torch.tensor([[2., 1.],
+                  [0., 3.]])
+w = torch.tensor([0.5, -1.])
+X @ w    # tensor([ 0., -3.])
+```
+--- task
+Write `neuron(X, w, b)`. It returns one probability per row.
+--- given
+import torch
+--- starter
+def neuron(X, w, b):
+    z = ...
+    return ...
+--- solution
+def neuron(X, w, b):
+    z = X @ w + b
+    return torch.sigmoid(z)
+--- tests
+X = torch.tensor([[2., 1.], [0., 3.]]); w = torch.tensor([.5, -1.])
+check("The first sample gives 0.7311", lambda: near(neuron(X, w, 1.)[0], .7311))
+check("One probability per sample", lambda: tuple(neuron(X, w, 1.).shape) == (2,))
+check("It uses the bias", lambda: near(neuron(X, w, 0.), [.5, .04743]))
+--- hints
+`z = X @ w + b`
+`torch.sigmoid(z)`
+
+=== output-loss
+type: blanks
+title: Output layer and loss go together
+block: loss
+min: 4
+mode: drag
+--- learn
+The question decides the last layer and the loss.
+
+| question | outputs | loss |
+|---|---|---|
+| Which of K classes? | K logits | `CrossEntropyLoss` |
+| Yes or no? | 1 logit | `BCEWithLogitsLoss` |
+| How much? | 1 number | `MSELoss` |
+
+The first two already contain softmax or sigmoid. The network gives them **logits**.
+--- task
+Drag the pieces to the right task.
+--- code
+# Malware family, 6 possible families
+last_layer = nn.Linear(64, ⟦6⟧)
+criterion = nn.⟦CrossEntropyLoss⟧()
+
+# Is this URL phishing? yes or no
+last_layer = nn.Linear(64, ⟦1⟧)
+criterion = nn.⟦BCEWithLogitsLoss⟧()
+
+# How many packets arrive in the next hour?
+last_layer = nn.Linear(64, 1)
+criterion = nn.⟦MSELoss⟧()
+--- extra
+Softmax
+64
+--- why
+With `BCEWithLogitsLoss` the labels are float32 and have the same shape as the output, for example [32, 1]. With `CrossEntropyLoss` they are long, with shape [32].
+
+=== debug-softmax
+type: debug
+title: Debug: one softmax too many
+block: model
+min: 6
+--- learn
+`nn.CrossEntropyLoss` does two jobs: first softmax (with a logarithm), then the loss. So it wants raw logits.
+
+What if the model also ends with softmax? Then softmax runs twice. The second one gets numbers between 0 and 1, which are close together. For 3 classes, even a perfect answer `[1, 0, 0]` becomes `[0.58, 0.21, 0.21]`.
+--- task
+The model trains, but slowly, and the loss never goes below 0.55. Fix the model.
+--- given
+import torch
+import torch.nn as nn
+
+criterion = nn.CrossEntropyLoss()
+--- starter
+class Net(nn.Module):
+    def __init__(self, n_features, n_classes):
+        super().__init__()
+        self.fc1 = nn.Linear(n_features, 32)
+        self.fc2 = nn.Linear(32, n_classes)
+        self.relu = nn.ReLU()
+        self.softmax = nn.Softmax(dim=1)
+
+    def forward(self, x):
+        x = self.relu(self.fc1(x))
+        return self.softmax(self.fc2(x))
+--- solution
+class Net(nn.Module):
+    def __init__(self, n_features, n_classes):
+        super().__init__()
+        self.fc1 = nn.Linear(n_features, 32)
+        self.fc2 = nn.Linear(32, n_classes)
+        self.relu = nn.ReLU()
+
+    def forward(self, x):
+        x = self.relu(self.fc1(x))
+        return self.fc2(x)
+--- tests
+m = Net(4, 3)
+x = torch.randn(5, 4)
+check("The output has one score per class", lambda: tuple(m(x).shape) == (5, 3))
+check("The model returns logits, not probabilities", lambda: not near(m(x).sum(1), np.ones(5)), "Each row still sums to 1.")
+check("The ReLU is still there", lambda: near(m(x), m.fc2(torch.relu(m.fc1(x)))))
+--- bugs
+The model ends with softmax, and `CrossEntropyLoss` applies softmax again. | The loss receives values between 0 and 1 as if they were logits. After the second softmax the classes look almost equal, so even perfect predictions have a high loss, and the gradients are small. Training is slow and stops at a worse point. | Return the logits: remove the softmax from `forward`. Use softmax only when you want to show probabilities after training.
+
+=== linear-trap
+type: debug
+title: Debug: a deep network that draws a straight line
+block: model
+min: 5
+--- learn
+Put a linear layer on a linear layer: `3·(2x + 1) + 4 = 6x + 7`. The result is again one straight line. More linear layers do not help.
+
+An activation such as ReLU between them breaks the line, so the network can bend its decision boundary.
+--- task
+Three layers, and the accuracy is the same as with one layer. Fix `forward`.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc1 = nn.Linear(2, 16)
+        self.fc2 = nn.Linear(16, 16)
+        self.fc3 = nn.Linear(16, 3)
+        self.relu = nn.ReLU()
+
+    def forward(self, x):
+        x = self.fc1(x)
+        x = self.fc2(x)
+        return self.fc3(x)
+--- solution
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc1 = nn.Linear(2, 16)
+        self.fc2 = nn.Linear(16, 16)
+        self.fc3 = nn.Linear(16, 3)
+        self.relu = nn.ReLU()
+
+    def forward(self, x):
+        x = self.relu(self.fc1(x))
+        x = self.relu(self.fc2(x))
+        return self.fc3(x)
+--- tests
+m = Net(); x = torch.randn(6, 2)
+r = torch.relu
+check("ReLU after the first and the second layer", lambda: near(m(x), m.fc3(r(m.fc2(r(m.fc1(x)))))), "fc1, relu, fc2, relu, fc3")
+check("No ReLU after the last layer", lambda: any(float(v) < 0 for _ in range(8) for v in Net()(x).reshape(-1)), "Logits may be negative. A final ReLU would cut them off.")
+--- bugs
+There is no activation function between the linear layers. | Several linear layers in a row equal one linear layer, so the depth adds nothing. The decision boundary stays a straight line and the model underfits any problem that is not linearly separable. | Apply ReLU after `fc1` and `fc2`, and not after the last layer.
+
+=== gradient-descent
+type: code
+title: Gradient descent by hand
+block: train
+min: 7
+--- learn
+The **gradient** says in which direction the loss grows. We walk the other way: `w = w - lr * gradient`.
+
+Take the loss `L(w) = (w - 3)²`. Its gradient is `2·(w - 3)`. Start at `w = 0` with `lr = 0.1`:
+
+- gradient = 2·(0 − 3) = −6
+- new w = 0 − 0.1·(−6) = 0.6
+
+One step closer to 3, the minimum. PyTorch can compute the gradient for us:
+
+```
+w = torch.tensor(0.0, requires_grad=True)
+loss = (w - 3) ** 2
+loss.backward()
+w.grad    # tensor(-6.)
+```
+
+`optimizer.step()` does exactly this subtraction for all weights. When we do it ourselves, we wrap it in `torch.no_grad()`, because the update is not part of the network.
+--- task
+Fill in the missing lines of `minimise`. It makes `steps` steps of gradient descent on `(w - 3)²` and returns the final `w` as a number.
+--- given
+import torch
+--- starter
+def minimise(w0, lr, steps):
+    w = torch.tensor(w0, requires_grad=True)
+    for _ in range(steps):
+        loss = (w - 3) ** 2
+        # TODO: compute the gradient
+        with torch.no_grad():
+            w -= 0     # TODO: the update rule
+        # TODO: empty w.grad for the next step
+    return w.item()
+--- solution
+def minimise(w0, lr, steps):
+    w = torch.tensor(w0, requires_grad=True)
+    for _ in range(steps):
+        loss = (w - 3) ** 2
+        loss.backward()
+        with torch.no_grad():
+            w -= lr * w.grad
+        w.grad = None
+    return w.item()
+--- tests
+check("One step from 0 gives 0.6", lambda: near(minimise(0.0, 0.1, 1), .6))
+check("Two steps give 1.08", lambda: near(minimise(0.0, 0.1, 2), 1.08), "Is w.grad empty before the second backward()?")
+check("After 100 steps we are at the minimum", lambda: near(minimise(-5.0, 0.1, 100), 3))
+check("A learning rate of 1.1 moves away from the minimum", lambda: abs(minimise(0.0, 1.1, 10) - 3) > 10)
+--- hints
+`loss.backward()` fills `w.grad`.
+`w -= lr * w.grad`
+`w.grad = None` does the job of `optimizer.zero_grad()`.
+
+=== debug-compare
+type: debug
+title: Debug: an unfair competition
+block: train
+min: 7
+--- learn
+To compare two settings, change only one thing. Both runs must start from the same place, with an untrained model.
+
+`make_model()` creates a new network. `make_optimizer(model)` creates an optimizer for the weights of **that** network.
+--- task
+This code compares SGD and Adam. Whichever comes second always wins. Fix it.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+def compare(make_model, optimizers, train, validate):
+    # optimizers: {"sgd": function, "adam": function}
+    results = {}
+    model = make_model()
+    for name, make_optimizer in optimizers.items():
+        optimizer = make_optimizer(model)
+        train(model, optimizer)
+        results[name] = validate(model)
+    return results
+--- solution
+def compare(make_model, optimizers, train, validate):
+    # optimizers: {"sgd": function, "adam": function}
+    results = {}
+    for name, make_optimizer in optimizers.items():
+        model = make_model()
+        optimizer = make_optimizer(model)
+        train(model, optimizer)
+        results[name] = validate(model)
+    return results
+--- tests
+class Toy(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.epochs = 0
+made = []
+def mk():
+    made.append(Toy()); return made[-1]
+def tr(m, o):
+    assert o is m, "optimizer belongs to another model"
+    m.epochs += 10
+res = compare(mk, {"sgd": lambda m: m, "adam": lambda m: m}, tr, lambda m: m.epochs)
+check("Each optimizer gets its own new model", lambda: len(made) == 2)
+check("Both models trained for the same 10 epochs", lambda: res == {"sgd": 10, "adam": 10}, f"Epochs of training per run: {res}")
+--- bugs
+The model is created once, before the loop, and is reused for every optimizer. | The second run does not start from random weights. It continues from the weights that the first optimizer already trained, so it has twice the training. The two results are not independent and the comparison says nothing about which optimizer is better. | Create the model inside the loop, and then create the optimizer from the parameters of this new model.

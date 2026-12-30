@@ -1,0 +1,231 @@
+unit: gnn
+title: GNN
+sub: Data with connections: networks of hosts and call graphs of malware.
+chapter: 5
+
+=== edge-index
+type: code
+title: Write a graph as numbers
+block: data
+min: 5
+--- learn
+A graph has **nodes** (hosts) and **edges** (connections). PyTorch Geometric stores it in two tensors:
+
+- `x`, shape [nodes, features]: one row per node.
+- `edge_index`, shape [2, edges]: the first row holds the source nodes, the second row the targets.
+
+The graph A–B–C with A=0, B=1, C=2, where messages go both ways:
+
+```
+edge_index = [[0, 1, 1, 2],     # from
+              [1, 0, 2, 1]]     # to
+```
+
+An **adjacency matrix** says the same thing with a 1 at row i, column j for an edge i → j.
+--- task
+Write `to_edge_index(adj)`. `adj` is a square tensor of 0 and 1.
+--- given
+import torch
+--- starter
+def to_edge_index(adj):
+    sources, targets = [], []
+    n = adj.shape[0]
+    for i in range(n):
+        for j in range(n):
+            ...
+    return torch.tensor([sources, targets], dtype=torch.long)
+--- solution
+def to_edge_index(adj):
+    sources, targets = [], []
+    n = adj.shape[0]
+    for i in range(n):
+        for j in range(n):
+            if adj[i, j] == 1:
+                sources.append(i)
+                targets.append(j)
+    return torch.tensor([sources, targets], dtype=torch.long)
+--- tests
+A = torch.tensor([[0, 1, 0], [1, 0, 1], [0, 1, 0]])
+e = to_edge_index(A)
+check("A-B-C gives 4 directed edges", lambda: tuple(e.shape) == (2, 4))
+check("The edges are the right ones", lambda: sorted(zip(*e.tolist())) == [(0, 1), (1, 0), (1, 2), (2, 1)])
+check("Direction matters", lambda: to_edge_index(torch.tensor([[0, 1], [0, 0]])).tolist() == [[0], [1]], "Row i is the source, column j is the target.")
+--- hints
+`if adj[i, j] == 1:` add i to sources and j to targets.
+--- why
+The edges are part of the input. A GNN uses them, and it does not create them.
+
+=== gnn-map
+type: order
+title: From a graph to one answer
+block: model
+min: 3
+--- learn
+In one GNN layer every node collects the vectors of its neighbours, combines them, and updates its own vector. This is **message passing**.
+
+After 2 layers a node knows about nodes two steps away. To label the **whole graph** (is this program malware?) we still need one vector for the graph. **Pooling** takes the mean of all node vectors.
+--- task
+Build the forward pass for graph classification.
+--- diagram
+slot x, edge_index, batch || nodes, edges, who belongs to which graph
+slot conv1 + relu || neighbours, 1 step
+slot conv2 + relu || neighbours, 2 steps
+slot global_mean_pool(x, batch) || nodes become one vector per graph
+slot fc || one score per class
+--- extra
+sort the nodes by name
+softmax before CrossEntropyLoss
+--- why
+For node classification (is this **host** infected?) we skip the pooling, because we need one answer for every node.
+
+=== aggregate
+type: code
+title: Message passing by hand
+block: model
+min: 8
+optional: yes
+--- learn
+Take the mean of the neighbours, and then add the node itself, so that it does not forget who it is.
+
+Graph 0–1–2 with node values 1, 2, 6:
+
+| node | neighbours | mean | mean + own value |
+|---|---|---|---|
+| 0 | 1 | 2 | 2 + 1 = 3 |
+| 1 | 0, 2 | (1 + 6)/2 = 3.5 | 3.5 + 2 = 5.5 |
+| 2 | 1 | 2 | 2 + 6 = 8 |
+
+A mean does not depend on the order of the neighbours. That is why GNNs use sum, mean or max.
+--- task
+Write `message_pass(x, edge_index)`. For every node: mean of the vectors of its incoming neighbours, plus its own vector. A node without neighbours keeps its own vector.
+--- given
+import torch
+--- starter
+def message_pass(x, edge_index):
+    sources, targets = edge_index[0], edge_index[1]
+    new = []
+    for node in range(x.shape[0]):
+        neighbours = x[sources[targets == node]]    # rows of the neighbours
+        # TODO: mean of the neighbours + own vector
+
+    return torch.stack(new)
+--- solution
+def message_pass(x, edge_index):
+    sources, targets = edge_index[0], edge_index[1]
+    new = []
+    for node in range(x.shape[0]):
+        neighbours = x[sources[targets == node]]    # rows of the neighbours
+        if len(neighbours) == 0:
+            new.append(x[node])
+        else:
+            new.append(neighbours.mean(dim=0) + x[node])
+    return torch.stack(new)
+--- tests
+E = torch.tensor([[0, 1, 1, 2], [1, 0, 2, 1]])
+x = torch.tensor([[1.], [2.], [6.]])
+check("The example gives 3, 5.5 and 8", lambda: near(message_pass(x, E).flatten(), [3, 5.5, 8]))
+check("The order of the edges does not matter", lambda: near(message_pass(x, E[:, [2, 0, 3, 1]]), message_pass(x, E)))
+check("It works with several features", lambda: near(message_pass(torch.tensor([[1., 0.], [2., 4.]]), torch.tensor([[0, 1], [1, 0]])), [[3, 4], [3, 4]]), "Use mean(dim=0), so every feature has its own mean.")
+check("A lonely node keeps its vector", lambda: near(message_pass(torch.tensor([[1.], [2.], [9.]]), torch.tensor([[0, 1], [1, 0]]))[2], [9]))
+--- hints
+`neighbours.mean(dim=0)` gives one mean per feature.
+Check `len(neighbours) == 0` first.
+--- why
+Real layers such as GCN also multiply by learned weights. The weights are the same for all nodes, so the layer works for a graph of any size.
+
+=== debug-pool
+type: debug
+title: Debug: one answer per node, not per graph
+block: model
+min: 7
+--- learn
+A batch of graphs is one big graph with separate islands. The tensor `batch` says to which graph each node belongs:
+
+```
+batch = [0, 0, 0, 1, 1]    # nodes 0-2: graph 0, nodes 3-4: graph 1
+```
+
+`global_mean_pool(x, batch)` takes the mean inside each graph.
+--- task
+The model must classify graphs. The loss function complains that the number of outputs and labels is different. Fix `forward`.
+--- given
+import torch
+import torch.nn as nn
+from torch_geometric.nn import GCNConv, global_mean_pool
+--- starter
+class GraphNet(nn.Module):
+    def __init__(self, n_features, hidden, n_classes):
+        super().__init__()
+        self.conv1 = GCNConv(n_features, hidden)
+        self.conv2 = GCNConv(hidden, hidden)
+        self.fc = nn.Linear(hidden, n_classes)
+
+    def forward(self, x, edge_index, batch):
+        x = torch.relu(self.conv1(x, edge_index))
+        x = torch.relu(self.conv2(x, edge_index))
+        return self.fc(x)
+--- solution
+class GraphNet(nn.Module):
+    def __init__(self, n_features, hidden, n_classes):
+        super().__init__()
+        self.conv1 = GCNConv(n_features, hidden)
+        self.conv2 = GCNConv(hidden, hidden)
+        self.fc = nn.Linear(hidden, n_classes)
+
+    def forward(self, x, edge_index, batch):
+        x = torch.relu(self.conv1(x, edge_index))
+        x = torch.relu(self.conv2(x, edge_index))
+        x = global_mean_pool(x, batch)
+        return self.fc(x)
+--- tests
+m = GraphNet(4, 8, 3); x = torch.randn(5, 4)
+E = torch.tensor([[0, 1, 1, 2, 3, 4], [1, 0, 2, 1, 4, 3]]); b = torch.tensor([0, 0, 0, 1, 1])
+check("2 graphs give 2 rows of 3 scores", lambda: tuple(m(x, E, b).shape) == (2, 3))
+def separate():
+    z = x.clone(); z[3] = z[3] + 5
+    return near(m(z, E, b)[0], m(x, E, b)[0]) and not near(m(z, E, b)[1], m(x, E, b)[1])
+check("Graph 0 does not see the nodes of graph 1", separate, "Give batch to global_mean_pool.")
+--- bugs
+The pooling step is missing. | `fc` gives one prediction for each node (5 rows), but there is one label for each graph (2 labels). The loss cannot match them and stops with an error, and the model never makes a decision about a whole graph. | Add `x = global_mean_pool(x, batch)` before `self.fc`.
+
+=== memory-gnn
+type: memory
+title: From memory: a GCN for graphs
+block: model
+min: 7
+--- learn
+Remember the path: conv, relu, conv, relu, pool, fc. Every conv needs `x` **and** `edge_index`.
+--- task
+Write `GCN(n_features, hidden, n_classes)` with two `GCNConv` layers, mean pooling and one linear layer. `forward` receives `x, edge_index, batch`.
+--- given
+import torch
+import torch.nn as nn
+from torch_geometric.nn import GCNConv, global_mean_pool
+--- starter
+
+--- solution
+class GCN(nn.Module):
+    def __init__(self, n_features, hidden, n_classes):
+        super().__init__()
+        self.conv1 = GCNConv(n_features, hidden)
+        self.conv2 = GCNConv(hidden, hidden)
+        self.fc = nn.Linear(hidden, n_classes)
+
+    def forward(self, x, edge_index, batch):
+        x = torch.relu(self.conv1(x, edge_index))
+        x = torch.relu(self.conv2(x, edge_index))
+        x = global_mean_pool(x, batch)
+        return self.fc(x)
+--- tests
+m = GCN(4, 8, 3); x = torch.randn(5, 4)
+E = torch.tensor([[0, 1, 1, 2, 3, 4], [1, 0, 2, 1, 4, 3]]); b = torch.tensor([0, 0, 0, 1, 1])
+check("2 graphs give 2 rows of 3 scores", lambda: tuple(m(x, E, b).shape) == (2, 3))
+check("The model has two GCN layers", lambda: sum(isinstance(c, GCNConv) for c in m.modules()) == 2)
+def far():
+    z = x.clone(); z[2] = z[2] + 4
+    return not near(m(z, E, b)[0], m(x, E, b)[0], 1e-6)
+check("The nodes influence the answer of their graph", far)
+p = [2, 0, 1, 4, 3]
+inv = [p.index(i) for i in range(5)]
+E2 = torch.tensor([[inv[i] for i in r] for r in E.tolist()])
+check("A new order of the nodes gives the same answer", lambda: near(m(x[p], E2, b), m(x, E, b)), "The answer for a graph must not depend on node numbers.")

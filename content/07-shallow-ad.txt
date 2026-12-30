@@ -1,0 +1,162 @@
+unit: shallow-ad
+title: Shallow anomaly detection
+sub: One-Class SVM, clustering and Isolation Forest: fit, score, threshold.
+chapter: 7
+
+=== ad-ideas
+type: sort
+title: What is strange, for each method?
+block: model
+min: 4
+--- learn
+All detectors have the same three steps: **fit** on data, give each point a **score**, and cut the scores with a **threshold**. They differ in one question: what does "strange" mean?
+--- task
+Match every idea to its method.
+--- bins
+One-Class SVM
+- outside the border around normal data
+- `nu` = upper limit for the share of training points left outside
+K-means
+- far from the centre of its cluster
+- you must choose the number of clusters
+DBSCAN
+- noise: not enough neighbours within eps
+- label -1 without any threshold
+Isolation Forest
+- separated from the others after a few random cuts
+--- why
+K-means has no word for "strange". It puts every point in a cluster, so we have to add the distance and the threshold ourselves.
+
+=== ocsvm
+type: code
+title: One-Class SVM on normal traffic
+block: model
+min: 8
+--- learn
+scikit-learn detectors answer with **+1 = normal** and **-1 = anomaly**. Our labels are usually 0 = normal and 1 = attack. So we must translate:
+
+```
+pred = np.array([1, -1, 1])
+(pred == -1).astype(int)     # [0, 1, 0]
+```
+
+Here we know which training flows are normal, so we fit only on those. The One-Class SVM uses distances, so the data must be scaled, and the scaler too learns from the normal training data only.
+--- task
+Write `detect(X_train, y_train, X_test)`. Keep only the normal rows (`y_train == 0`), scale, fit a `OneClassSVM` with `nu=0.05`, and return 0/1 predictions for the test set.
+--- given
+import numpy as np
+from sklearn.preprocessing import StandardScaler
+from sklearn.svm import OneClassSVM
+--- starter
+def detect(X_train, y_train, X_test):
+    X_normal = X_train[...]
+    # TODO: scale, fit, predict
+
+    return ...
+--- solution
+def detect(X_train, y_train, X_test):
+    X_normal = X_train[y_train == 0]
+    scaler = StandardScaler()
+    X_normal = scaler.fit_transform(X_normal)
+    model = OneClassSVM(kernel="rbf", nu=0.05)
+    model.fit(X_normal)
+    pred = model.predict(scaler.transform(X_test))
+    return (pred == -1).astype(int)
+--- tests
+rng = np.random.default_rng(0)
+scale = np.array([1, 1000.])
+Xn = rng.normal(0, 1, (150, 2)) * scale
+Xa = (rng.normal(0, .3, (50, 2)) + 5) * scale
+X = np.concatenate([Xn, Xa]); y = np.array([0] * 150 + [1] * 50)
+Tn, Ta = rng.normal(0, 1, (60, 2)) * scale, (rng.normal(0, .3, (20, 2)) + 5) * scale
+p = np.asarray(detect(X, y, np.concatenate([Tn, Ta])))
+check("The answers are only 0 and 1", lambda: set(p.tolist()) <= {0, 1}, "Translate -1 to 1 and +1 to 0.")
+check("It finds the attacks", lambda: p[60:].mean() > .9, "Did you fit only on the rows with y_train == 0?")
+check("Few false alarms", lambda: p[:60].mean() < .2)
+--- hints
+`X_normal = X_train[y_train == 0]`
+`scaler.fit_transform(X_normal)`, then `scaler.transform(X_test)`
+`(pred == -1).astype(int)`
+
+=== kmeans-score
+type: code
+title: K-means as a detector
+block: eval
+min: 7
+--- learn
+After `fit`, `model.transform(X)` gives the distance from every point to every centre:
+
+```
+model.transform(X)            # shape [points, clusters]
+# [[0.2, 7.1],
+#  [5.9, 6.3]]   <- far from both centres
+```
+
+The anomaly score is the distance to the **nearest** centre: 0.2 and 5.9. For the threshold we take a percentile of the training scores. `np.percentile(scores, 95)` is the value that 95% of the scores do not exceed.
+--- task
+Write `kmeans_detector(X_train, X_test, k, q)`. It returns the scores of the test points and their 0/1 predictions. The threshold is the q-th percentile of the **training** scores.
+--- given
+import numpy as np
+from sklearn.cluster import KMeans
+--- starter
+def kmeans_detector(X_train, X_test, k, q):
+    model = KMeans(n_clusters=k, n_init=10, random_state=0).fit(X_train)
+    # TODO
+
+    return scores, predictions
+--- solution
+def kmeans_detector(X_train, X_test, k, q):
+    model = KMeans(n_clusters=k, n_init=10, random_state=0).fit(X_train)
+    train_scores = model.transform(X_train).min(axis=1)
+    threshold = np.percentile(train_scores, q)
+    scores = model.transform(X_test).min(axis=1)
+    predictions = (scores > threshold).astype(int)
+    return scores, predictions
+--- tests
+rng = np.random.default_rng(1)
+X = np.concatenate([rng.normal(0, .5, (80, 2)), rng.normal(8, .5, (80, 2))])
+T = np.array([[0, 0], [8, 8], [4, 4], [0, 8.]])
+s, p = kmeans_detector(X, T, 2, 99)
+check("One score per point", lambda: np.shape(s) == (4,), "Take the smallest distance in each row: .min(axis=1)")
+check("Points near a centre have a small score", lambda: s[0] < .5 and s[1] < .5)
+check("The two strange points are found", lambda: list(p) == [0, 0, 1, 1])
+check("The threshold comes from the training data", lambda: list(kmeans_detector(X, T[2:], 2, 99)[1]) == [1, 1], "With only anomalies in the test set, all of them must still be found.")
+--- hints
+`model.transform(X_train).min(axis=1)`
+`threshold = np.percentile(train_scores, q)`
+
+=== debug-sign
+type: debug
+title: Debug: the detector is upside down
+block: eval
+min: 6
+--- learn
+Always check the direction of a score. In scikit-learn, `score_samples` of Isolation Forest is **lower** for stranger points. Many plots and metrics want the opposite, "the higher, the more anomalous".
+--- task
+This detector marks the most normal points as attacks. Fix it. It must return scores where higher means more anomalous, and mark about the strangest 5% of the training data.
+--- given
+import numpy as np
+from sklearn.ensemble import IsolationForest
+--- starter
+def forest_detector(X_train, X_test):
+    model = IsolationForest(random_state=0).fit(X_train)
+    train_scores = model.score_samples(X_train)
+    threshold = np.percentile(train_scores, 95)
+    scores = model.score_samples(X_test)
+    return scores, (scores > threshold).astype(int)
+--- solution
+def forest_detector(X_train, X_test):
+    model = IsolationForest(random_state=0).fit(X_train)
+    train_scores = -model.score_samples(X_train)
+    threshold = np.percentile(train_scores, 95)
+    scores = -model.score_samples(X_test)
+    return scores, (scores > threshold).astype(int)
+--- tests
+rng = np.random.default_rng(2)
+X = rng.normal(0, 1, (300, 2)); T = np.array([[0., 0.], [.1, -.2], [6., 6.], [-7., 5.]])
+s, p = forest_detector(X, T)
+check("Strange points have higher scores", lambda: min(s[2:]) > max(s[:2]))
+check("The two far points are marked", lambda: list(p) == [0, 0, 1, 1])
+check("About 5% of the training data is marked", lambda: .02 < forest_detector(X, X)[1].mean() < .08)
+--- bugs
+`score_samples` gives low values to anomalies, but the code treats high values as anomalies. | The points above the threshold are the 5% that look most normal. Normal traffic raises alarms and real attacks stay hidden, so recall for the attack class is close to 0. | Change the sign for the training and the test scores: `-model.score_samples(X)`. (Marking scores **below** the 5th percentile gives the same decisions.)

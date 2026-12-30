@@ -1,0 +1,352 @@
+unit: ffnn
+title: FFNN and data handling
+sub: From a raw table to a trained network, without data leakage.
+chapter: 2
+
+=== prep-order
+type: order
+title: Preparing a table, step by step
+block: data
+min: 4
+--- learn
+Real tables are dirty. Clean first, then split, then transform.
+
+The scaler **learns** numbers from the data (mean and standard deviation). So it may see only the training set. Splitting must come before scaling.
+--- task
+Put the preparation in order.
+--- diagram
+slot remove duplicates and missing rows || clean
+slot split into train, validation and test || split
+slot scaler.fit(X_train) || learn mean and std
+slot scaler.transform(all three sets) || use them
+slot convert to tensors, build DataLoaders || feed the network
+--- extra
+scaler.fit(X_test)
+scaler.fit(the whole table)
+--- why
+Duplicates go before the split. Otherwise the same row can sit in train and in test, and the test becomes too easy.
+
+=== encode-sort
+type: sort
+title: What do we do with this column?
+block: data
+min: 4
+--- learn
+A network reads only numbers, and numbers have an order. So ask two questions about each column:
+
+1. Is it a quantity? Then standardise it.
+2. Is it a category? With few values use **one-hot**. With very many values use an **embedding**. If the categories have a natural order (low, medium, high), use 0, 1, 2.
+
+An ID that is different in every row teaches nothing. Drop it.
+--- task
+You classify network flows. Sort the columns.
+--- bins
+Standardise
+- bytes sent
+- flow duration
+One-hot encoding
+- protocol (tcp, udp, icmp)
+Embedding
+- domain name (50,000 values)
+Ordinal numbers 0, 1, 2
+- risk level (low, medium, high)
+Drop
+- flow ID
+--- why
+Label encoding for the protocol (tcp=0, udp=1, icmp=2) would tell the network that icmp is "bigger" than tcp. That order does not exist.
+
+=== split-blanks
+type: blanks
+title: 70 / 15 / 15
+block: data
+min: 5
+mode: type
+run: import numpy as np; from sklearn.model_selection import train_test_split; from sklearn.preprocessing import StandardScaler; X = np.random.rand(200, 3); y = np.array([0, 1] * 100)
+--- learn
+`train_test_split` cuts in two parts, so for three sets we call it twice. First cut off 30%. Then cut that part in half: 15% and 15%.
+
+`stratify=y` keeps the class proportions the same in both parts. With 2% attacks in the table, each part has about 2% attacks.
+
+- `fit_transform` = learn the mean and std, then apply them
+- `transform` = only apply them
+--- task
+Fill the gaps.
+--- code
+X_train, X_temp, y_train, y_temp = train_test_split(
+    X, y, test_size=⟦0.3|.3|0.30⟧, stratify=⟦y⟧, random_state=42)
+X_val, X_test, y_val, y_test = train_test_split(
+    X_temp, y_temp, test_size=⟦0.5|.5|0.50⟧, stratify=⟦y_temp⟧, random_state=42)
+
+scaler = StandardScaler()
+X_train = scaler.⟦fit_transform⟧(X_train)
+X_val = scaler.⟦transform⟧(X_val)
+X_test = scaler.⟦transform⟧(X_test)
+--- why
+`random_state=42` makes the split repeatable. The number itself has no meaning.
+
+=== debug-leak
+type: debug
+title: Debug: the scaler saw everything
+block: data
+min: 6
+--- learn
+**Data leakage** means that information from the validation or test set reaches training. The model does not need to see the rows themselves. A mean that was computed with them is already information.
+--- task
+Fix `prepare` so that nothing leaks. Keep the split as it is.
+--- given
+import numpy as np
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+--- starter
+def prepare(X, y):
+    scaler = StandardScaler()
+    X = scaler.fit_transform(X)
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, stratify=y, random_state=0)
+    return X_train, X_test, y_train, y_test, scaler
+--- solution
+def prepare(X, y):
+    X_train, X_test, y_train, y_test = train_test_split(
+        X, y, test_size=0.2, stratify=y, random_state=0)
+    scaler = StandardScaler()
+    X_train = scaler.fit_transform(X_train)
+    X_test = scaler.transform(X_test)
+    return X_train, X_test, y_train, y_test, scaler
+--- tests
+rng = np.random.default_rng(0)
+X = rng.normal(5, 3, (100, 2)); X[::10] += 50
+y = np.array([0, 1] * 50)
+a, b, ya, yb, sc = prepare(X.copy(), y)
+check("Still 80 training and 20 test samples", lambda: len(a) == 80 and len(b) == 20)
+check("The scaler learned from 80 rows only", lambda: int(np.max(sc.n_samples_seen_)) == 80, f"It has seen {int(np.max(sc.n_samples_seen_))} rows.")
+check("The training set has mean 0", lambda: near(a.mean(0), [0, 0]))
+check("The test set is transformed with the training mean", lambda: not near(b.mean(0), [0, 0]) and abs(b).max() < 20, "Use transform on the test set, not fit_transform, and do not forget it.")
+--- bugs
+The scaler is fitted on the whole dataset, before the split. | The mean and standard deviation contain information about the test samples, so the training data is influenced by the test set. This is data leakage: the test score is too optimistic, and the performance on really new data may be worse. | Split first. Then `fit_transform` on the training set and only `transform` on the test set.
+
+=== model-class
+type: code
+title: Write a model class
+block: model
+min: 7
+--- learn
+Every PyTorch model has the same two parts.
+
+- `__init__`: which layers exist? Like a list of tools on the table.
+- `forward`: how does the data move through them? Here the tools are used.
+
+```
+class Tiny(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc = nn.Linear(4, 2)
+
+    def forward(self, x):
+        return self.fc(x)
+```
+
+`super().__init__()` prepares the module, so that PyTorch can find your layers. The output size of one layer must be the input size of the next.
+--- task
+Write `FlowNet(n_features, n_classes)`: a linear layer to 64, ReLU, dropout 0.3, a linear layer to 32, ReLU, and a linear layer to the classes. Return logits.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class FlowNet(nn.Module):
+    def __init__(self, n_features, n_classes):
+        super().__init__()
+        self.fc1 = nn.Linear(n_features, 64)
+        # TODO: the other layers
+
+    def forward(self, x):
+        # TODO
+        return x
+--- solution
+class FlowNet(nn.Module):
+    def __init__(self, n_features, n_classes):
+        super().__init__()
+        self.fc1 = nn.Linear(n_features, 64)
+        self.fc2 = nn.Linear(64, 32)
+        self.fc3 = nn.Linear(32, n_classes)
+        self.relu = nn.ReLU()
+        self.dropout = nn.Dropout(0.3)
+
+    def forward(self, x):
+        x = self.dropout(self.relu(self.fc1(x)))
+        x = self.relu(self.fc2(x))
+        return self.fc3(x)
+--- tests
+m = FlowNet(10, 4); x = torch.randn(8, 10)
+sizes = sorted(tuple(p.shape) for p in m.parameters() if len(p.shape) == 2)
+check("The output has shape [8, 4]", lambda: tuple(m(x).shape) == (8, 4))
+check("Layers 10 to 64, 64 to 32, 32 to 4", lambda: sizes == sorted([(64, 10), (32, 64), (4, 32)]), f"Your weight shapes (out, in): {sizes}")
+check("Dropout is random in training mode", lambda: not near(m.train()(x), m(x)), "Use self.dropout in forward.")
+check("Dropout is off in evaluation mode", lambda: near(m.eval()(x), m(x)))
+def lin():
+    m.eval(); z = torch.zeros(8, 10)
+    return near(m(x) + m(-x), 2 * m(z))
+check("There is a ReLU between the layers", lambda: not lin(), "Without activations the model is one linear layer.")
+--- hints
+`self.fc2 = nn.Linear(64, 32)`, `self.fc3 = nn.Linear(32, n_classes)`, `nn.ReLU()`, `nn.Dropout(0.3)`
+In forward: fc1, relu, dropout, fc2, relu, fc3.
+
+=== debug-shape
+type: debug
+title: Debug: shapes that do not fit
+block: model
+min: 5
+--- learn
+Read this error message slowly, it tells you everything:
+
+`mat1 and mat2 shapes cannot be multiplied (32x128 and 64x3)`
+
+- `32x128`: the data that arrives, 32 samples with 128 numbers each.
+- `64x3`: the layer, which expects 64 numbers and gives 3.
+
+The inner numbers, 128 and 64, must be equal.
+--- task
+Run the checks once and read the message. There are two mistakes in this model: one crashes, and one is silent. The data has 12 features and 5 classes.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc1 = nn.Linear(12, 128)
+        self.fc2 = nn.Linear(64, 32)
+        self.out = nn.Linear(32, 1)
+
+    def forward(self, x):
+        x = torch.relu(self.fc1(x))
+        x = torch.relu(self.fc2(x))
+        return self.out(x)
+--- solution
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.fc1 = nn.Linear(12, 128)
+        self.fc2 = nn.Linear(128, 32)
+        self.out = nn.Linear(32, 5)
+
+    def forward(self, x):
+        x = torch.relu(self.fc1(x))
+        x = torch.relu(self.fc2(x))
+        return self.out(x)
+--- tests
+x = torch.randn(32, 12)
+check("The data passes through the model", lambda: Net()(x) is not None)
+check("There is one logit per class", lambda: tuple(Net()(x).shape) == (32, 5))
+--- bugs
+`fc2` expects 64 inputs, but `fc1` gives 128. | The matrix multiplication is impossible, so the program stops with a shape error at the first forward pass. | `self.fc2 = nn.Linear(128, 32)`
+The output layer has 1 neuron for a problem with 5 classes. | The model gives only one score per sample, so it has no score for the other classes. `CrossEntropyLoss` fails when a label is larger than 0. | `self.out = nn.Linear(32, 5)`
+
+=== class-weights
+type: code
+title: Make the rare class count
+block: loss
+min: 8
+--- learn
+Suppose 95 flows are benign and 5 are attacks. A model that always says "benign" has 95% accuracy and finds no attack. The normal loss is happy with it, because the attacks are only 5% of the sum.
+
+A **weighted loss** makes a mistake on a rare class more expensive. A common rule:
+
+`weight of class c = N / (K · count of class c)`
+
+With N = 100 samples and K = 2 classes: benign 100/(2·95) = 0.53, attack 100/(2·5) = 10.
+
+`torch.bincount(y)` counts how often each class occurs: `bincount([0,0,1])` gives `[2, 1]`.
+--- task
+Write `weighted_loss(y_train)`. It returns a `CrossEntropyLoss` with these class weights.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+def weighted_loss(y_train):
+    counts = torch.bincount(y_train).float()
+    # TODO: weights, then the criterion
+--- solution
+def weighted_loss(y_train):
+    counts = torch.bincount(y_train).float()
+    weights = len(y_train) / (len(counts) * counts)
+    return nn.CrossEntropyLoss(weight=weights)
+--- tests
+y = torch.tensor([0] * 95 + [1] * 5)
+c = weighted_loss(y)
+check("It returns a CrossEntropyLoss", lambda: isinstance(c, nn.CrossEntropyLoss))
+check("The weights are 0.526 and 10", lambda: near(c.weight, [100 / 190, 10]))
+check("It works for three classes", lambda: near(weighted_loss(torch.tensor([0, 0, 0, 1, 1, 2])).weight, [6 / 9, 1, 2]))
+lazy = torch.tensor([[4., 0.]] * 100)
+check("Always saying 'benign' is now expensive", lambda: c(lazy, y).item() > 5 * nn.CrossEntropyLoss()(lazy, y).item())
+--- hints
+`len(counts)` is the number of classes K.
+`nn.CrossEntropyLoss(weight=weights)`
+--- why
+Compute the weights from the training labels only. The usual price: more attacks found (higher recall), and more false alarms (lower precision).
+
+=== macro
+type: quiz
+title: Which number do you trust?
+block: eval
+min: 4
+--- learn
+- **Precision**: of all alarms, how many were real attacks?
+- **Recall**: of all real attacks, how many did we find?
+- **F1**: their harmonic mean. It is high only when both are high.
+- **Macro-F1**: compute F1 for each class, then take the plain mean. A rare class counts as much as a common one.
+
+Example: 1000 flows, 50 attacks. The model raises 60 alarms, and 40 of them are real attacks.
+--- task
+Use the example above.
+--- quiz
+Q: What is the recall of the attack class?
+- 40 / 60 = 0.67
+* 40 / 50 = 0.80
+- 40 / 1000 = 0.04
+> Recall looks at the 50 real attacks. We found 40.
+Q: What is the precision of the attack class?
+* 40 / 60 = 0.67
+- 40 / 50 = 0.80
+- 960 / 1000 = 0.96
+> Precision looks at the 60 alarms. 40 were right.
+Q: A different model always says "benign". What does it get?
+- Accuracy 50%, macro-F1 about 0.95
+* Accuracy 95%, macro-F1 about 0.49
+- Accuracy 95%, macro-F1 about 0.95
+> F1 is 0.97 for benign and 0 for attack. The mean is 0.49. Accuracy hides the problem.
+Q: We lower the decision threshold and raise more alarms. What usually happens?
+* Recall goes up, precision goes down
+- Both go up
+- Recall goes down, precision goes up
+> We catch more attacks and also disturb more normal traffic.
+
+=== memory-model
+type: memory
+title: From memory: an FFNN class
+block: model
+min: 6
+--- learn
+Two parts: the tools in `__init__`, their use in `forward`. Do not forget `super().__init__()`.
+--- task
+Write `Net(n_features, n_hidden, n_classes)` with two linear layers and a ReLU between them. It returns logits.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+
+--- solution
+class Net(nn.Module):
+    def __init__(self, n_features, n_hidden, n_classes):
+        super().__init__()
+        self.fc1 = nn.Linear(n_features, n_hidden)
+        self.fc2 = nn.Linear(n_hidden, n_classes)
+        self.relu = nn.ReLU()
+
+    def forward(self, x):
+        return self.fc2(self.relu(self.fc1(x)))
+--- tests
+m = Net(6, 20, 3); x = torch.randn(4, 6)
+check("The output has shape [4, 3]", lambda: tuple(m(x).shape) == (4, 3))
+check("Two linear layers with 20 hidden neurons", lambda: sorted(tuple(p.shape) for p in m.parameters()) == [(3,), (3, 20), (20,), (20, 6)])
+check("There is a ReLU between them", lambda: not near(m(x) + m(-x), 2 * m(x * 0)))
+check("The output is logits, without softmax", lambda: not near(m(x).sum(1), np.ones(4)))

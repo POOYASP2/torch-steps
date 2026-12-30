@@ -1,0 +1,194 @@
+unit: embeddings
+title: Embeddings
+sub: Turn categories with thousands of values into small learned vectors.
+chapter: 6
+
+=== vocab
+type: code
+title: A dictionary with a place for the unknown
+block: data
+min: 7
+--- learn
+An embedding layer is a table. Row 3 holds the vector of category 3. So every category first needs a number, its **ID**.
+
+We build the dictionary from the **training set only**. New categories will appear later, so ID 0 is reserved for `<UNK>`, the unknown.
+
+```
+vocab = {"<UNK>": 0, "unito.it": 1, "polito.it": 2}
+vocab.get("polito.it", 0)   # 2
+vocab.get("evil.xyz", 0)    # 0, because it is not there
+```
+--- task
+Write `build_vocab(train_values)` and `encode(values, vocab)`. New values get the next free number, in the order in which they appear.
+--- given
+import torch
+--- starter
+def build_vocab(train_values):
+    vocab = {"<UNK>": 0}
+    # TODO
+
+    return vocab
+
+def encode(values, vocab):
+    ids = ...
+    return torch.tensor(ids, dtype=torch.long)
+--- solution
+def build_vocab(train_values):
+    vocab = {"<UNK>": 0}
+    for value in train_values:
+        if value not in vocab:
+            vocab[value] = len(vocab)
+    return vocab
+
+def encode(values, vocab):
+    ids = [vocab.get(value, 0) for value in values]
+    return torch.tensor(ids, dtype=torch.long)
+--- tests
+v = build_vocab(["a.it", "b.it", "a.it", "c.it"])
+check("Every value gets one ID, starting at 1", lambda: v == {"<UNK>": 0, "a.it": 1, "b.it": 2, "c.it": 3})
+check("Known values are translated", lambda: encode(["c.it", "a.it"], v).tolist() == [3, 1])
+check("An unknown value becomes 0", lambda: encode(["new.xyz", "b.it"], v).tolist() == [0, 2])
+check("Encoding does not change the vocabulary", lambda: len(v) == 4)
+--- hints
+`if value not in vocab: vocab[value] = len(vocab)`. The current length is always the next free number.
+`[vocab.get(value, 0) for value in values]`
+
+=== emb-shapes
+type: quiz
+title: The embedding table
+block: model
+min: 4
+--- learn
+```
+emb = nn.Embedding(num_embeddings=1000, embedding_dim=16)
+ids = torch.tensor([5, 2, 5])
+emb(ids).shape    # [3, 16]
+```
+
+The layer looks up rows 5, 2 and 5. The table has 1000 · 16 = 16,000 weights. They start random, and `backward()` and `step()` change them like all other weights.
+--- task
+Imagine opening the table and copying rows.
+--- quiz
+Q: `ids` has shape [32]. What is the shape of `nn.Embedding(500, 8)(ids)`?
+- [32, 500]
+* [32, 8]
+- [500, 8]
+> One vector of 8 numbers for each of the 32 IDs.
+Q: `ids` has shape [32, 20], 20 words per e-mail. What is the shape now?
+* [32, 20, 8]
+- [32, 160]
+- [32, 8]
+> Each ID becomes a vector. The result has the right form for an RNN.
+Q: The vocabulary has 500 domains plus `<UNK>`. What is `num_embeddings`?
+- 499
+- 500
+* 501
+> IDs go from 0 to 500, that is 501 rows. With 500 rows, ID 500 gives "index out of range".
+Q: After training, two domains have similar vectors. Why?
+- Their names are spelled in a similar way
+* They were useful for the task in a similar way
+- They have neighbouring IDs
+> The layer never sees the spelling, and the ID is only a row number.
+
+=== emb-model
+type: code
+title: Categories and numbers together
+block: model
+min: 8
+--- learn
+An e-mail has a sender domain (a category) and 5 numeric features. The domain becomes a vector of 16 numbers. We put it next to the 5 numbers: 16 + 5 = 21 inputs for the next layer.
+
+```
+a = torch.zeros(32, 16)
+b = torch.zeros(32, 5)
+torch.cat([a, b], dim=1).shape    # [32, 21]
+```
+
+`dim=1` joins side by side. `dim=0` would put them under each other.
+--- task
+Finish `PhishingNet`. `forward` receives `domain_ids` with shape [batch] and `numbers` with shape [batch, n_numeric].
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class PhishingNet(nn.Module):
+    def __init__(self, vocab_size, emb_dim, n_numeric):
+        super().__init__()
+        self.emb = ...
+        self.fc1 = nn.Linear(..., 32)
+        self.fc2 = nn.Linear(32, 2)
+
+    def forward(self, domain_ids, numbers):
+        # TODO: look up, join, classify
+        pass
+--- solution
+class PhishingNet(nn.Module):
+    def __init__(self, vocab_size, emb_dim, n_numeric):
+        super().__init__()
+        self.emb = nn.Embedding(vocab_size, emb_dim)
+        self.fc1 = nn.Linear(emb_dim + n_numeric, 32)
+        self.fc2 = nn.Linear(32, 2)
+
+    def forward(self, domain_ids, numbers):
+        e = self.emb(domain_ids)
+        x = torch.cat([e, numbers], dim=1)
+        x = torch.relu(self.fc1(x))
+        return self.fc2(x)
+--- tests
+m = PhishingNet(100, 16, 5)
+ids, num = torch.tensor([3, 7, 3, 0]), torch.randn(4, 5)
+check("The output has shape [4, 2]", lambda: tuple(m(ids, num).shape) == (4, 2))
+check("The table has 100 rows of 16", lambda: tuple(m.emb.weight.shape) == (100, 16))
+check("The domain changes the answer", lambda: not near(m(ids, num), m(torch.tensor([4, 7, 3, 0]), num), 1e-6))
+check("The numbers change the answer", lambda: not near(m(ids, num), m(ids, num + 1), 1e-6))
+def learns():
+    m.zero_grad(); m(ids, num).sum().backward()
+    g = m.emb.weight.grad
+    return float(g[3].abs().sum()) > 0 and float(g[50].abs().sum()) == 0
+check("Only the rows that were used get a gradient", learns)
+--- hints
+`nn.Embedding(vocab_size, emb_dim)` and `nn.Linear(emb_dim + n_numeric, 32)`
+`torch.cat([e, numbers], dim=1)`
+--- why
+A rare domain is looked up rarely, so its row is trained rarely. This is one reason to put very rare values into `<UNK>`.
+
+=== debug-vocab
+type: debug
+title: Debug: a dictionary that knows the test set
+block: data
+min: 6
+--- learn
+Two questions for each encoder: from which data was it built, and what does it do with a value it has never seen?
+--- task
+Fix both functions. The vocabulary must be honest, and an unknown value must not crash the program.
+--- given
+import torch
+--- starter
+def build_vocab(train_values, test_values):
+    vocab = {}
+    for value in train_values + test_values:
+        if value not in vocab:
+            vocab[value] = len(vocab)
+    return vocab
+
+def encode(values, vocab):
+    return torch.tensor([vocab[v] for v in values], dtype=torch.long)
+--- solution
+def build_vocab(train_values, test_values):
+    vocab = {"<UNK>": 0}
+    for value in train_values:
+        if value not in vocab:
+            vocab[value] = len(vocab)
+    return vocab
+
+def encode(values, vocab):
+    return torch.tensor([vocab.get(v, 0) for v in values], dtype=torch.long)
+--- tests
+v = build_vocab(["a", "b", "a"], ["c", "b"])
+check("Values that exist only in the test set are not in the vocabulary", lambda: "c" not in v and "a" in v and "b" in v)
+check("There is a place for unknown values", lambda: "<UNK>" in v)
+check("An unknown value gets the ID of <UNK>", lambda: encode(["c", "a"], v).tolist() == [v["<UNK>"], v["a"]])
+check("IDs are 0, 1, 2 without gaps", lambda: sorted(v.values()) == [0, 1, 2])
+--- bugs
+The vocabulary is built from training and test values. | This is data leakage: the preparation already knows the test set. The rows of test-only values are never trained, so they stay random, and we do not notice how the model behaves with new values. | Build the vocabulary from the training values only.
+There is no `<UNK>` category. | Once the vocabulary is honest, the first new value stops the program with a `KeyError`. In real traffic new domains appear every day. | Reserve ID 0 for `<UNK>` and use `vocab.get(v, 0)`.

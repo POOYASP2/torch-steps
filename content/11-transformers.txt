@@ -1,0 +1,225 @@
+unit: transformers
+title: Transformers
+sub: Queries, keys and values: attention in six lines.
+chapter: 11
+
+=== attn-map
+type: order
+title: The path of self-attention
+block: model
+min: 4
+--- learn
+Every token asks: which other tokens matter for me?
+
+- **Query** Q: what I am looking for.
+- **Key** K: what I offer, like a label on a folder.
+- **Value** V: my content.
+
+The query of one token is compared with the keys of all tokens. The result tells how much of each value to take.
+--- task
+Build the path. Two pieces do not belong here.
+--- diagram
+slot{q} Q = X @ Wq || queries
+slot{q} K = X @ Wk || keys
+slot{q} V = X @ Wv || values
+slot scores = Q @ Kᵀ || compare all with all
+slot scores / √d || keep the numbers small
+slot weights = softmax(scores) || each row sums to 1
+slot output = weights @ V || weighted mean of the values
+--- extra
+weights = sigmoid(V)
+output = weights @ Q
+--- why
+In self-attention, Q, K and V all come from the same X. In cross-attention, Q comes from the decoder, and K and V come from the encoder.
+
+=== attn-shapes
+type: quiz
+title: Shapes of attention
+block: model
+min: 4
+--- learn
+A matrix product [a, b] @ [b, c] gives [a, c]. The inner numbers must be equal, and they disappear.
+
+A sentence has 6 tokens. Each token is a vector of 512 numbers. `Wq` and `Wk` have shape [512, 64].
+--- task
+Follow the shapes.
+--- quiz
+Q: `X` is [6, 512]. What is the shape of `Q = X @ Wq`?
+* [6, 64]
+- [512, 64]
+- [6, 512]
+> One query of 64 numbers for each token.
+Q: What is the shape of `Q @ K.T`?
+- [64, 64]
+* [6, 6]
+- [6, 64]
+> Each of the 6 tokens is compared with all 6 tokens.
+Q: The sentence becomes 10 times longer. What happens to this matrix?
+- 10 times more numbers
+* 100 times more numbers
+- It stays the same
+> The cost grows with the square of the length, O(N²).
+Q: Softmax runs along `dim=-1`. What sums to 1?
+* Each row: the attention of one token over all tokens
+- Each column
+- The whole matrix
+> One row belongs to one query.
+
+=== attention
+type: code
+title: Scaled dot-product attention
+block: model
+min: 7
+--- learn
+`Attention(Q, K, V) = softmax(Q Kᵀ / √d) V`, where `d` is the size of one key.
+
+Why divide by √d? Long vectors give big dot products. Then softmax puts almost everything on one token, and its gradient is nearly 0.
+
+Use `K.transpose(-2, -1)` for Kᵀ. It swaps the last two dimensions, so it also works with a batch dimension in front.
+--- task
+Write `attention(Q, K, V)`. Return the output **and** the weights.
+--- given
+import math
+import torch
+--- starter
+def attention(Q, K, V):
+    d = K.shape[-1]
+    scores = ...
+    weights = ...
+    output = ...
+    return output, weights
+--- solution
+def attention(Q, K, V):
+    d = K.shape[-1]
+    scores = Q @ K.transpose(-2, -1) / math.sqrt(d)
+    weights = torch.softmax(scores, dim=-1)
+    output = weights @ V
+    return output, weights
+--- tests
+Q, K, V = torch.randn(4, 9), torch.randn(5, 9), torch.randn(5, 3)
+o, w = attention(Q, K, V)
+check("4 queries and 5 keys give weights [4, 5]", lambda: tuple(w.shape) == (4, 5))
+check("Each row of the weights sums to 1", lambda: near(w.sum(-1), np.ones(4)), "softmax with dim=-1")
+check("The scores are divided by the square root of d", lambda: near(w, torch.softmax(Q @ K.T / 3, dim=-1)))
+check("The output is a weighted mean of V", lambda: near(o, w @ V))
+check("It works with a batch of sentences", lambda: tuple(attention(torch.randn(2, 4, 9), torch.randn(2, 5, 9), torch.randn(2, 5, 3))[0].shape) == (2, 4, 3))
+--- hints
+`Q @ K.transpose(-2, -1) / math.sqrt(d)`
+`torch.softmax(scores, dim=-1)`
+
+=== debug-attn
+type: debug
+title: Debug: attention with two silent mistakes
+block: model
+min: 7
+--- learn
+With 6 tokens the score matrix is square, [6, 6]. Then many wrong versions still give the right shape and no error. You must check the meaning.
+--- task
+This code runs, but the model learns badly. Find both mistakes.
+--- given
+import math
+import torch
+--- starter
+def attention(Q, K, V):
+    d = K.shape[-1]
+    scores = Q @ K.transpose(-2, -1) * math.sqrt(d)
+    weights = torch.softmax(scores, dim=0)
+    return weights @ V
+--- solution
+def attention(Q, K, V):
+    d = K.shape[-1]
+    scores = Q @ K.transpose(-2, -1) / math.sqrt(d)
+    weights = torch.softmax(scores, dim=-1)
+    return weights @ V
+--- tests
+Q, K = torch.randn(6, 4), torch.randn(6, 4)
+I = torch.eye(6)
+W = attention(Q, K, I)
+check("Each token shares 100% of its attention", lambda: near(W.sum(-1), np.ones(6)), "Which dimension holds the keys?")
+check("The scores are scaled down", lambda: near(W, torch.softmax(Q @ K.T / 2, dim=-1)), "With d = 4, a score of 6 should become 3.")
+--- bugs
+The scores are multiplied by √d and not divided. | The scores become very large. Softmax then gives almost 1 to one token and 0 to the others, its gradient is close to 0, and the model hardly learns. | `scores = Q @ K.transpose(-2, -1) / math.sqrt(d)`
+Softmax runs along `dim=0`. | The weights sum to 1 for each key, not for each query. The attention of one token no longer adds up to 100%, so its output is not a weighted mean of the values. | `torch.softmax(scores, dim=-1)`
+
+=== causal
+type: code
+title: Do not look at the next word
+block: model
+min: 6
+optional: yes
+--- learn
+A decoder writes one token after the other. In training we have the whole sentence, so we must hide the future. Token 2 may look at tokens 0, 1 and 2, and not at 3.
+
+We set the forbidden scores to −∞. Softmax turns −∞ into exactly 0.
+
+```
+torch.triu(torch.ones(3, 3), diagonal=1)
+# [[0, 1, 1],
+#  [0, 0, 1],     1 = future
+#  [0, 0, 0]]
+```
+
+`scores.masked_fill(mask, value)` writes `value` where `mask` is True.
+--- task
+Write `causal_weights(scores)` for a square [n, n] matrix of scores.
+--- given
+import torch
+--- starter
+def causal_weights(scores):
+    n = scores.shape[-1]
+    future = ...
+    scores = ...
+    return torch.softmax(scores, dim=-1)
+--- solution
+def causal_weights(scores):
+    n = scores.shape[-1]
+    future = torch.triu(torch.ones(n, n), diagonal=1).bool()
+    scores = scores.masked_fill(future, float("-inf"))
+    return torch.softmax(scores, dim=-1)
+--- tests
+w = causal_weights(torch.zeros(3, 3))
+check("The first token sees only itself", lambda: near(w[0], [1, 0, 0]))
+check("The last token sees everything", lambda: near(w[2], [1 / 3] * 3))
+check("The future gets exactly 0", lambda: float(torch.triu(causal_weights(torch.randn(5, 5)), diagonal=1).sum()) == 0)
+check("Each row still sums to 1", lambda: near(causal_weights(torch.randn(5, 5)).sum(-1), np.ones(5)), "Mask before softmax, not after.")
+--- hints
+`torch.triu(torch.ones(n, n), diagonal=1).bool()`
+`scores.masked_fill(future, float("-inf"))`
+
+=== memory-attn
+type: memory
+title: From memory: a self-attention layer
+block: model
+min: 7
+--- learn
+Say the sentence and write it down: three linear layers, compare, scale, softmax, weighted mean.
+--- task
+Write the class `SelfAttention(d_model, d_k)` with three linear layers called `wq`, `wk` and `wv`, each from `d_model` to `d_k`. `forward(x)` gets [batch, tokens, d_model] and returns [batch, tokens, d_k].
+--- given
+import math
+import torch
+import torch.nn as nn
+--- starter
+
+--- solution
+class SelfAttention(nn.Module):
+    def __init__(self, d_model, d_k):
+        super().__init__()
+        self.wq = nn.Linear(d_model, d_k)
+        self.wk = nn.Linear(d_model, d_k)
+        self.wv = nn.Linear(d_model, d_k)
+        self.d_k = d_k
+
+    def forward(self, x):
+        Q, K, V = self.wq(x), self.wk(x), self.wv(x)
+        scores = Q @ K.transpose(-2, -1) / math.sqrt(self.d_k)
+        weights = torch.softmax(scores, dim=-1)
+        return weights @ V
+--- tests
+m = SelfAttention(8, 4); x = torch.randn(2, 5, 8)
+check("The output has shape [2, 5, 4]", lambda: tuple(m(x).shape) == (2, 5, 4))
+check("There are three different linear layers", lambda: len({id(m.wq), id(m.wk), id(m.wv)}) == 3)
+def want():
+    s = m.wq(x) @ m.wk(x).transpose(-2, -1) / 2
+    return torch.softmax(s, dim=-1) @ m.wv(x)
+check("The numbers follow the formula", lambda: near(m(x), want()), "softmax(Q Kᵀ / √d_k) V")

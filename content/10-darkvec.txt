@@ -1,0 +1,115 @@
+unit: darkvec
+title: DarkVec
+sub: The same idea with IP addresses as words.
+chapter: 10
+
+=== dark-map
+type: order
+title: From raw packets to groups of scanners
+block: all
+min: 3
+--- learn
+A **darknet** is a range of IP addresses that nobody uses. All traffic that arrives there is unasked for: scans, malware, mistakes.
+
+DarkVec treats each sender IP as a **word**. Senders that contact the same service, one after the other, form a **sentence**. Then it runs Word2Vec.
+--- task
+Put the pipeline in order.
+--- diagram
+slot packets that arrive in the darknet || raw data
+slot group by service, order by time || sentences of IPs
+slot Word2Vec (Skip-Gram) || one vector per IP
+slot k-nearest neighbours on the vectors || compare senders
+slot label or group of an unknown sender || result
+--- extra
+one-hot encode the packet payload
+train a CNN on the ports
+--- why
+Two bots of the same botnet scan the same ports at the same time. So they appear next to each other, and their vectors become similar.
+
+=== sentences
+type: code
+title: Build the sentences
+block: data
+min: 8
+optional: yes
+--- learn
+Each packet is a tuple `(time, sender_ip, port)`. We want one list of senders for each port, sorted by time.
+
+```
+packets = [(3, "B", 23), (1, "A", 23), (2, "C", 80)]
+# port 23: A, B      port 80: C
+```
+
+`sorted(packets)` sorts tuples by their first element, the time. `d.setdefault(key, [])` returns the list for this key and creates an empty one if there is none.
+--- task
+Write `build_sentences(packets)`. Return a dictionary: port → list of sender IPs in time order.
+--- given
+import torch
+--- starter
+def build_sentences(packets):
+    sentences = {}
+    for time, ip, port in ...:
+        # TODO
+
+        pass
+    return sentences
+--- solution
+def build_sentences(packets):
+    sentences = {}
+    for time, ip, port in sorted(packets):
+        sentences.setdefault(port, []).append(ip)
+    return sentences
+--- tests
+P = [(3, "B", 23), (1, "A", 23), (2, "C", 80), (4, "A", 23), (5, "A", 80)]
+r = build_sentences(P)
+check("One sentence for each port", lambda: set(r) == {23, 80})
+check("The senders are in time order", lambda: r[23] == ["A", "B", "A"], "Loop over sorted(packets).")
+check("An IP can appear in several sentences", lambda: r[80] == ["C", "A"])
+--- hints
+`for time, ip, port in sorted(packets):`
+`sentences.setdefault(port, []).append(ip)`
+
+=== knn
+type: code
+title: Ask the neighbours
+block: eval
+min: 7
+optional: yes
+--- learn
+We know some senders, for example the scanners of a company. For an unknown sender we look at its **k nearest** known vectors and take the most frequent label.
+
+```
+sim = torch.tensor([0.2, 0.9, 0.5])
+sim.topk(2).indices          # [1, 2]  the two biggest
+Counter(["a", "b", "a"]).most_common(1)[0][0]    # "a"
+```
+--- task
+Write `knn_label(known, labels, v, k)`. `known` holds one vector per row with length 1, `labels` is a list of strings, and `v` is the new vector, also with length 1.
+--- given
+import torch
+from collections import Counter
+--- starter
+def knn_label(known, labels, v, k):
+    similarity = ...
+    nearest = ...
+    votes = [labels[i] for i in nearest.tolist()]
+    return ...
+--- solution
+def knn_label(known, labels, v, k):
+    similarity = known @ v
+    nearest = similarity.topk(k).indices
+    votes = [labels[i] for i in nearest.tolist()]
+    return Counter(votes).most_common(1)[0][0]
+--- tests
+def unit(rows):
+    t = torch.tensor(rows); return t / (t ** 2).sum(1, keepdim=True).sqrt()
+K = unit([[1., 0.], [1., .1], [.99, .2], [0., 1.], [.1, 1.]])
+L = ["mirai", "censys", "censys", "shodan", "shodan"]
+check("The nearest neighbour decides when k = 1", lambda: knn_label(K, L, K[0], 1) == "mirai")
+check("The majority decides when k = 3", lambda: knn_label(K, L, K[0], 3) == "censys")
+check("Another direction gives another label", lambda: knn_label(K, L, unit([[.05, 1.]])[0], 2) == "shodan")
+--- hints
+`known @ v` gives one cosine similarity per known sender.
+`similarity.topk(k).indices`
+--- why
+An IP that was not seen in training has no vector, like a new word in Word2Vec. Then the model must be updated with new data.

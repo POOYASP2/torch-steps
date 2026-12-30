@@ -1,0 +1,200 @@
+unit: pretrained
+title: Pretrained models
+sub: Tokenizers, frozen layers and gentle fine-tuning.
+chapter: 12
+
+=== ft-map
+type: order
+title: Two phases
+block: all
+min: 3
+--- learn
+**Pre-training**: a lot of text, no labels, a general task such as filling in hidden words. It is expensive and it is done once.
+
+**Fine-tuning**: a few labelled examples, one task, small steps. We take the pre-trained weights and add a new last layer.
+--- task
+Build the way from raw text to a log classifier.
+--- diagram
+group pre-training
+  slot huge text without labels || data
+  slot predict the hidden words || self-supervised
+group fine-tuning
+  slot load the weights and the matching tokenizer || start here
+  slot add a new classification layer || random at first
+  slot train on a few labelled logs, small learning rate || your task
+--- extra
+start again from random weights
+train a different tokenizer for the same model
+--- why
+Tokenizer and model belong together. The IDs of another tokenizer point to the wrong rows of the embedding table.
+
+=== freeze-blanks
+type: blanks
+title: Freeze and unfreeze
+block: loss
+min: 4
+mode: type
+run: import torch, torch.nn as nn; from torch.optim import AdamW; model = nn.Module(); model.encoder = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 4), nn.Linear(4, 4)); model.classifier = nn.Linear(4, 2)
+--- learn
+A weight with `requires_grad = False` gets no gradient, so the optimizer never changes it. It is **frozen**. Freezing makes training faster, and with few labels there is less risk of overfitting.
+--- task
+Freeze the whole encoder, then unfreeze its last layer. The new classifier must learn as well.
+--- code
+for param in model.encoder.⟦parameters⟧():
+    param.⟦requires_grad⟧ = ⟦False⟧
+
+for param in model.encoder[⟦-1⟧].parameters():
+    param.requires_grad = ⟦True⟧
+
+# only the trainable weights go to the optimizer, with a small learning rate
+trainable = [p for p in model.parameters() if p.⟦requires_grad⟧]
+optimizer = AdamW(trainable, lr=5e-5)
+--- why
+New layers have `requires_grad = True` by default, so the classifier learns without an extra line. A big learning rate would destroy what the model already knows.
+
+=== freeze-code
+type: code
+title: What is still learning?
+block: loss
+min: 6
+--- learn
+`p.numel()` counts the numbers in a tensor. A linear layer from 10 to 4 has 10 · 4 weights + 4 biases = 44.
+
+```
+sum(p.numel() for p in layer.parameters())   # 44
+```
+--- task
+Write two functions. `freeze_encoder(model)` freezes `model.encoder` and leaves the rest trainable. `count_trainable(model)` returns how many numbers are still trained.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+def freeze_encoder(model):
+    # TODO
+    pass
+
+def count_trainable(model):
+    # TODO
+    pass
+--- solution
+def freeze_encoder(model):
+    for param in model.encoder.parameters():
+        param.requires_grad = False
+
+def count_trainable(model):
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+--- tests
+class M(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = nn.Sequential(nn.Linear(6, 10), nn.ReLU(), nn.Linear(10, 10))
+        self.classifier = nn.Linear(10, 4)
+    def forward(self, x): return self.classifier(self.encoder(x))
+m = M()
+check("At first everything is trainable: 224 numbers", lambda: count_trainable(m) == 224)
+freeze_encoder(m)
+check("After freezing, 44 are left", lambda: count_trainable(m) == 44)
+def step():
+    a, b = m.encoder[0].weight.detach().clone(), m.classifier.weight.detach().clone()
+    o = torch.optim.SGD([p for p in m.parameters() if p.requires_grad], lr=1.)
+    (m(torch.randn(5, 6)) ** 2).mean().backward()
+    o.step()
+    return near(a, m.encoder[0].weight, 1e-9) and not near(b, m.classifier.weight, 1e-9)
+check("A training step changes only the classifier", step)
+--- hints
+`for param in model.encoder.parameters(): param.requires_grad = False`
+`sum(p.numel() for p in model.parameters() if p.requires_grad)`
+
+=== align
+type: code
+title: One word, several tokens
+block: data
+min: 8
+--- learn
+In **named entity recognition** each word has a label: malware name, system, or nothing. The tokenizer splits words into pieces, so there are more tokens than labels:
+
+| token | [CLS] | Emo | ##tet | attacks | [SEP] |
+|---|---|---|---|---|---|
+| word number | None | 0 | 0 | 1 | None |
+| label | -100 | 5 | 5 | 0 | -100 |
+
+Each piece gets the label of its word. Special tokens belong to no word and get **-100**, because `CrossEntropyLoss` ignores this value.
+--- task
+Write `align(labels, word_ids)`. It returns one label per token.
+--- given
+import torch
+--- starter
+def align(labels, word_ids):
+    new_labels = []
+    for word_id in word_ids:
+        # TODO
+
+        pass
+    return new_labels
+--- solution
+def align(labels, word_ids):
+    new_labels = []
+    for word_id in word_ids:
+        if word_id is None:
+            new_labels.append(-100)
+        else:
+            new_labels.append(labels[word_id])
+    return new_labels
+--- tests
+check("The example gives -100, 5, 5, 0, -100", lambda: align([5, 0], [None, 0, 0, 1, None]) == [-100, 5, 5, 0, -100])
+check("One label for every token", lambda: len(align([1, 2, 3], [None, 0, 1, 1, 1, 2, None, None])) == 8)
+def ignored():
+    lo = torch.randn(5, 6); t = torch.tensor(align([5, 0], [None, 0, 0, 1, None]))
+    c = nn.CrossEntropyLoss()
+    return near(c(lo, t), c(lo[1:4], t[1:4]))
+check("The loss ignores the special tokens", ignored)
+--- hints
+`if word_id is None:` append -100.
+Otherwise append `labels[word_id]`.
+
+=== debug-bpe
+type: debug
+title: Debug: BPE that joins the wrong letters
+block: data
+min: 7
+optional: yes
+--- learn
+**BPE** builds a vocabulary by joining. Start with single letters, find the most frequent pair of neighbours, and join it everywhere. Repeat.
+
+`l o w`, `l o t`: the pair (l, o) is frequent, so it becomes `lo w`, `lo t`.
+
+The new token must always be the pair itself: `pair[0] + pair[1]`.
+--- task
+The first join is right. After the second one, strange tokens appear that are in no word. Fix `apply_merge`.
+--- given
+import torch
+
+merged = "lo"      # left over from the first merge
+--- starter
+def apply_merge(tokens, pair):
+    out, i = [], 0
+    while i < len(tokens):
+        if i < len(tokens) - 1 and (tokens[i], tokens[i + 1]) == pair:
+            out.append(merged)
+            i += 2
+        else:
+            out.append(tokens[i])
+            i += 1
+    return out
+--- solution
+def apply_merge(tokens, pair):
+    out, i = [], 0
+    while i < len(tokens):
+        if i < len(tokens) - 1 and (tokens[i], tokens[i + 1]) == pair:
+            out.append(pair[0] + pair[1])
+            i += 2
+        else:
+            out.append(tokens[i])
+            i += 1
+    return out
+--- tests
+check("The first merge joins l and o", lambda: apply_merge(list("slow"), ("l", "o")) == ["s", "lo", "w"])
+check("The second merge joins e and r", lambda: apply_merge(["lo", "w", "e", "r"], ("e", "r")) == ["lo", "w", "er"])
+check("The word can always be put together again", lambda: "".join(apply_merge(["s", "c", "a", "n", "c", "a", "n"], ("c", "a"))) == "scancan")
+--- bugs
+The function uses the global variable `merged` and not the current pair. | Every merge writes the token of the first merge, so "lower" becomes `lo, w, lo`. The tokens no longer spell the words, and the learned vocabulary and all later merges are wrong. | Build the token from the pair: `out.append(pair[0] + pair[1])`, or pass the new token as an argument.

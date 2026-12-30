@@ -1,0 +1,162 @@
+unit: word2vec
+title: Word2Vec
+sub: Word vectors learned from neighbours, with no labels.
+chapter: 9
+
+=== sg-map
+type: order
+title: Skip-Gram with negative sampling
+block: model
+min: 3
+--- learn
+**Skip-Gram** takes the word in the centre and predicts the words around it. (CBOW does the opposite.) Words with similar neighbours get similar vectors.
+
+Comparing the centre word with **every** word of the vocabulary is slow. **Negative sampling** compares it only with one real neighbour and a few random words.
+--- task
+Follow one training pair.
+--- diagram
+slot text → (centre, neighbour) pairs || no labels needed
+slot look up both vectors || embeddings
+slot dot product = how similar? || one score
+slot real pair: push the score up || label 1
+slot random pairs: push the score down || label 0
+--- extra
+softmax over the whole vocabulary
+an expert labels each pair
+--- why
+This is self-supervised learning. The text itself says which pairs are real.
+
+=== pairs
+type: code
+title: Make the training pairs
+block: data
+min: 8
+--- learn
+For a window of 1, each word is paired with one word on the left and one on the right:
+
+`the attacker scans ports`
+
+- the → attacker
+- attacker → the, attacker → scans
+- scans → attacker, scans → ports
+- ports → scans
+
+At the borders there are fewer neighbours. `max(0, i - window)` stops us from going below position 0. A slice or `range` may not go past the end: `min(len(words), i + window + 1)`.
+--- task
+Write `skipgram_pairs(words, window)`. Return a list of (centre, neighbour) tuples, from left to right.
+--- given
+import torch
+--- starter
+def skipgram_pairs(words, window):
+    pairs = []
+    for i, centre in enumerate(words):
+        start = ...
+        end = ...
+        for j in range(start, end):
+            # TODO
+
+            pass
+    return pairs
+--- solution
+def skipgram_pairs(words, window):
+    pairs = []
+    for i, centre in enumerate(words):
+        start = max(0, i - window)
+        end = min(len(words), i + window + 1)
+        for j in range(start, end):
+            if j != i:
+                pairs.append((centre, words[j]))
+    return pairs
+--- tests
+w = "the attacker scans ports".split()
+p = skipgram_pairs(w, 1)
+check("Window 1 gives 6 pairs", lambda: len(p) == 6)
+check("They are the pairs from the example", lambda: p == [("the", "attacker"), ("attacker", "the"), ("attacker", "scans"), ("scans", "attacker"), ("scans", "ports"), ("ports", "scans")])
+check("A word is not paired with itself", lambda: all(a != b for a, b in skipgram_pairs(w, 3)), "Skip j == i.")
+check("A big window reaches every word", lambda: len(skipgram_pairs(w, 10)) == 12)
+check("Repeated words are allowed at different positions", lambda: skipgram_pairs(["a", "a"], 1) == [("a", "a"), ("a", "a")], "Compare positions (j != i), not words.")
+--- hints
+`start = max(0, i - window)` and `end = min(len(words), i + window + 1)`
+`if j != i: pairs.append((centre, words[j]))`
+
+=== neg-loss
+type: code
+title: The loss of negative sampling
+block: loss
+min: 7
+--- learn
+The dot product measures how much two vectors agree: `[1, 2] · [3, 1] = 5`. For a batch, multiply position by position and add along each row: `(a * b).sum(dim=1)`.
+
+This is now a yes/no question for each pair: real neighbour (1) or random word (0)? So the loss is `BCEWithLogitsLoss`, and the score is the logit.
+--- task
+Finish `pair_loss`. `centre` and `context` are vectors with shape [pairs, dim]. `label` is a float tensor with 1 for real pairs and 0 for random ones.
+--- given
+import torch
+import torch.nn as nn
+
+criterion = nn.BCEWithLogitsLoss()
+--- starter
+def pair_loss(centre, context, label):
+    score = ...       # one number per pair
+    return ...
+--- solution
+def pair_loss(centre, context, label):
+    score = (centre * context).sum(dim=1)
+    return criterion(score, label)
+--- tests
+a = torch.tensor([[1., 2.], [1., 0.]]); b = torch.tensor([[3., 1.], [-4., 7.]])
+check("Good vectors give a small loss", lambda: near(pair_loss(a, b, torch.tensor([1., 0.])), 0.01243, 1e-3), "The scores are 5 and -4.")
+check("The opposite labels give a big loss", lambda: pair_loss(a, b, torch.tensor([0., 1.])).item() > 4)
+def pulls():
+    c = torch.tensor([[1., 0.]], requires_grad=True)
+    pair_loss(c, torch.tensor([[0., 1.]]), torch.tensor([1.])).backward()
+    return float(c.grad[0, 1]) < 0
+check("A real pair pulls the two vectors together", pulls)
+--- hints
+`(centre * context).sum(dim=1)`
+`criterion(score, label)`: the score is a logit, so no sigmoid is needed.
+
+=== similar
+type: code
+title: Find the closest word
+block: eval
+min: 6
+optional: yes
+--- learn
+To compare two word vectors we use the **cosine similarity**: the dot product after making both vectors length 1. It looks at the direction and ignores the length. 1 = same direction, 0 = unrelated, −1 = opposite.
+
+```
+v = torch.tensor([3., 4.])
+v.norm()        # 5.
+v / v.norm()    # [0.6, 0.8]  length 1
+```
+
+For the whole table, `E.norm()` would give one number, so we compute one length per row: `(E ** 2).sum(dim=1, keepdim=True).sqrt()`.
+--- task
+Write `closest(E, i)`. `E` has one word vector per row. Return the row number of the word that is most similar to word `i`, but not `i` itself.
+--- given
+import torch
+--- starter
+def closest(E, i):
+    length = (E ** 2).sum(dim=1, keepdim=True).sqrt()
+    U = E / length          # every row has length 1
+    similarity = ...        # word i against all rows
+    similarity[i] = -1      # do not choose the word itself
+    return ...
+--- solution
+def closest(E, i):
+    length = (E ** 2).sum(dim=1, keepdim=True).sqrt()
+    U = E / length          # every row has length 1
+    similarity = U @ U[i]        # word i against all rows
+    similarity[i] = -1      # do not choose the word itself
+    return similarity.argmax().item()
+--- tests
+E = torch.tensor([[1., 0.], [10., 1.], [.9, .8], [-1., 0.]])
+check("Word 0 is closest to word 1", lambda: closest(E, 0) == 1)
+check("Length does not matter, only direction", lambda: closest(torch.tensor([[1., 1.], [50., 0.], [.1, .11]]), 0) == 2)
+check("A word is never its own answer", lambda: all(closest(E, i) != i for i in range(4)))
+--- hints
+`U @ U[i]` multiplies every row with the vector of word i.
+`similarity.argmax().item()`
+--- why
+Word2Vec gives one fixed vector per word. "Port" in "open port" and "port of Genoa" has the same vector. A Transformer gives different ones.

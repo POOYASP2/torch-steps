@@ -1,0 +1,218 @@
+unit: cnn
+title: CNN
+sub: Filters that slide over images, and malware files that become images.
+chapter: 4
+
+=== conv-shapes
+type: quiz
+title: How big is the output?
+block: model
+min: 5
+--- learn
+Images have four dimensions: **[batch, channels, height, width]**. A colour image has 3 channels, a grey one has 1.
+
+A filter slides over the image. The size of the output along one side is
+
+`(size + 2·padding − kernel) / stride + 1`, rounded down
+
+Example: size 28, kernel 3, padding 1, stride 1 gives (28 + 2 − 3)/1 + 1 = **28**. The size stays the same. `MaxPool2d(2)` then cuts it in half: 14.
+--- task
+Use the formula. Paper is allowed.
+--- quiz
+Q: The input is 32 x 32, `kernel_size=5, padding=0, stride=1`. How big is the output?
+- 32 x 32
+* 28 x 28
+- 27 x 27
+> (32 + 0 − 5)/1 + 1 = 28.
+Q: The input is 32 x 32, `kernel_size=3, padding=1, stride=2`. How big is the output?
+* 16 x 16
+- 32 x 32
+- 15 x 15
+> (32 + 2 − 3)/2 = 15.5, rounded down to 15, plus 1 = 16.
+Q: `nn.Conv2d(3, 16, 3, padding=1)` gets [8, 3, 32, 32]. What comes out?
+- [8, 3, 32, 32]
+* [8, 16, 32, 32]
+- [16, 8, 32, 32]
+> 16 filters give 16 output channels.
+Q: How many weights has `nn.Conv2d(1, 4, 3)`, with biases?
+- 4 · 28 · 28
+- 9
+* 4 · (3 · 3 · 1) + 4 = 40
+> The image size does not matter. Every filter shares its weights over the whole image.
+
+=== conv-hand
+type: code
+title: Slide one filter yourself
+block: model
+min: 9
+optional: yes
+--- learn
+One output number = put the filter on a patch, multiply position by position, add everything.
+
+```
+patch    filter
+1 2      1 0
+3 4      0 1      ->  1*1 + 2*0 + 3*0 + 4*1 = 5
+```
+
+Then move the filter one step to the right. At the end of the row, go one row down.
+--- task
+Write `convolve(image, kernel)` for a 2-D image and a square kernel, with stride 1 and no padding.
+--- given
+import torch
+--- starter
+def convolve(image, kernel):
+    k = kernel.shape[0]
+    H, W = image.shape
+    out = torch.zeros(..., ...)
+    for i in range(out.shape[0]):
+        for j in range(out.shape[1]):
+            patch = ...
+            out[i, j] = ...
+    return out
+--- solution
+def convolve(image, kernel):
+    k = kernel.shape[0]
+    H, W = image.shape
+    out = torch.zeros(H - k + 1, W - k + 1)
+    for i in range(out.shape[0]):
+        for j in range(out.shape[1]):
+            patch = image[i:i + k, j:j + k]
+            out[i, j] = (patch * kernel).sum()
+    return out
+--- tests
+img = torch.arange(12).float().reshape(3, 4)
+K = torch.tensor([[1., 0.], [0., 1.]])
+check("A 3 x 4 image and a 2 x 2 filter give 2 x 3", lambda: tuple(convolve(img, K).shape) == (2, 3))
+check("The numbers are right", lambda: near(convolve(img, K), [[5, 7, 9], [13, 15, 17]]))
+def compare():
+    layer = nn.Conv2d(1, 1, 3); x = torch.randn(6, 7)
+    want = layer(x.reshape(1, 1, 6, 7)).detach()[0, 0]
+    return near(convolve(x, layer.weight.detach()[0, 0]) + layer.bias.detach(), want)
+check("Same result as nn.Conv2d", compare)
+--- hints
+The output has `H - k + 1` rows.
+`image[i:i + k, j:j + k]` cuts out the patch.
+`(patch * kernel).sum()`
+
+=== cnn-blanks
+type: blanks
+title: A small CNN
+block: model
+min: 5
+mode: type
+run: import torch, torch.nn as nn
+--- learn
+The usual order is convolution, ReLU, pooling, repeated. Then flatten the maps into one long row, and use a linear layer to decide.
+
+Follow one grey 28 x 28 image: [1, 28, 28] → conv → [8, 28, 28] → pool → [8, 14, 14] → conv → [16, 14, 14] → pool → [16, 7, 7] → flatten → 16·7·7 = 784 numbers.
+--- task
+Fill the gaps for grey 28 x 28 images and 10 classes.
+--- code
+class SmallCNN(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.conv1 = nn.Conv2d(⟦1⟧, 8, kernel_size=3, padding=1)
+        self.conv2 = nn.Conv2d(⟦8⟧, 16, kernel_size=3, padding=⟦1⟧)
+        self.pool = nn.MaxPool2d(⟦2⟧)
+        self.fc = nn.Linear(⟦16*7*7|784|7*7*16⟧, 10)
+
+    def forward(self, x):
+        x = self.pool(torch.relu(self.conv1(x)))
+        x = self.pool(torch.relu(self.conv2(x)))
+        x = x.⟦flatten⟧(1)
+        return self.fc(x)
+
+assert SmallCNN()(torch.randn(2, 1, 28, 28)).shape == (2, 10)
+--- why
+`flatten(1)` starts at dimension 1, so the batch dimension stays. `flatten()` alone would mix all images into one row.
+
+=== debug-flat
+type: debug
+title: Debug: a new image size
+block: model
+min: 6
+--- learn
+Convolution layers accept any image size. The linear layer after flatten does not. It is made for an exact number of inputs, so when the image changes, this number changes too.
+--- task
+This model worked for grey 28 x 28 images. Now the images are 64 x 64 with 3 colours. Change what is necessary.
+--- given
+import torch
+import torch.nn as nn
+--- starter
+class Net(nn.Module):
+    def __init__(self, n_classes):
+        super().__init__()
+        self.conv1 = nn.Conv2d(1, 8, kernel_size=3, padding=1)
+        self.conv2 = nn.Conv2d(8, 16, kernel_size=3, padding=1)
+        self.pool = nn.MaxPool2d(2)
+        self.fc = nn.Linear(16 * 7 * 7, n_classes)
+
+    def forward(self, x):
+        x = self.pool(torch.relu(self.conv1(x)))
+        x = self.pool(torch.relu(self.conv2(x)))
+        return self.fc(x.flatten(1))
+--- solution
+class Net(nn.Module):
+    def __init__(self, n_classes):
+        super().__init__()
+        self.conv1 = nn.Conv2d(3, 8, kernel_size=3, padding=1)
+        self.conv2 = nn.Conv2d(8, 16, kernel_size=3, padding=1)
+        self.pool = nn.MaxPool2d(2)
+        self.fc = nn.Linear(16 * 16 * 16, n_classes)
+
+    def forward(self, x):
+        x = self.pool(torch.relu(self.conv1(x)))
+        x = self.pool(torch.relu(self.conv2(x)))
+        return self.fc(x.flatten(1))
+--- tests
+check("The first layer accepts 3 channels", lambda: Net(5).conv1.in_channels == 3)
+check("A batch of 64 x 64 colour images works", lambda: tuple(Net(5)(torch.randn(2, 3, 64, 64)).shape) == (2, 5), "64 becomes 32 after the first pooling, and then?")
+--- bugs
+`conv1` expects 1 channel, but colour images have 3. | The forward pass stops with an error about the number of channels. | `nn.Conv2d(3, 8, ...)`
+The linear layer still has the input size for 28 x 28 images. | After two poolings a 64 x 64 image is 16 x 16, so flatten gives 16·16·16 = 4096 numbers and not 784. The matrix multiplication fails with a shape error. | `nn.Linear(16 * 16 * 16, n_classes)`
+
+=== malware-image
+type: code
+title: A file becomes an image
+block: data
+min: 7
+optional: yes
+--- learn
+A program is a row of bytes, and a byte is a number from 0 to 255. A grey pixel is also a number from 0 to 255. So a file can be shown as an image, and families of malware often show similar textures.
+
+Steps, with width 3 and the bytes `[0, 255, 51, 102, 0]`:
+
+1. Fill the last row with zeros: 5 bytes → 6 numbers.
+2. Reshape to rows of width 3: 2 x 3.
+3. Divide by 255, so that the pixels are between 0 and 1.
+4. Add the channel dimension: [1, 2, 3].
+--- task
+Write `bytes_to_image(data, width)`. `data` is a list of numbers from 0 to 255.
+--- given
+import torch
+--- starter
+def bytes_to_image(data, width):
+    data = list(data)
+    # TODO: step 1, append zeros while len(data) % width is not 0
+
+    x = torch.tensor(data, dtype=torch.float32)
+    # TODO: steps 2, 3 and 4
+    return x
+--- solution
+def bytes_to_image(data, width):
+    data = list(data)
+    while len(data) % width != 0:
+        data.append(0)
+    x = torch.tensor(data, dtype=torch.float32)
+    x = x.reshape(-1, width) / 255
+    return x.unsqueeze(0)
+--- tests
+check("5 bytes with width 3 give [1, 2, 3]", lambda: tuple(bytes_to_image([0, 255, 51, 102, 0], 3).shape) == (1, 2, 3))
+check("The pixels are between 0 and 1", lambda: near(bytes_to_image([0, 255, 51, 102, 0], 3)[0], [[0, 1, .2], [.4, 0, 0]]))
+check("No extra row when it fits exactly", lambda: tuple(bytes_to_image([1] * 8, 4).shape) == (1, 2, 4))
+check("A CNN can read it", lambda: nn.Conv2d(1, 2, 3)(bytes_to_image(list(range(100)), 10).unsqueeze(0)) is not None)
+--- hints
+Step 1: `data.append(0)`
+`x.reshape(-1, width)`: the -1 means "find the number of rows yourself".
+`x.unsqueeze(0)` adds a dimension at the front.

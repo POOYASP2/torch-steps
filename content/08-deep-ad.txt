@@ -1,0 +1,199 @@
+unit: deep-ad
+title: Autoencoders for anomaly detection
+sub: Learn to rebuild normal data. What cannot be rebuilt is strange.
+chapter: 8
+
+=== ae-map
+type: order
+title: The detector as a pipeline
+block: all
+min: 4
+--- learn
+An **autoencoder** squeezes the input through a narrow middle (the **bottleneck**) and tries to rebuild it. It is trained on normal data, so it becomes good at rebuilding normal data. For an attack the copy is bad, and the **reconstruction error** is high.
+--- task
+Build the pipeline from training to alarm.
+--- diagram
+group training, normal data only
+  slot code = encoder(x) || compress
+  slot x_hat = decoder(code) || rebuild
+  slot loss = MSE(x_hat, x) || compare with the input itself
+group detection
+  slot error per sample || the anomaly score
+  slot threshold = percentile of the training errors || cut
+  slot error > threshold: alarm || decision
+--- extra
+loss = CrossEntropy(x_hat, y)
+threshold = percentile of the test errors
+--- why
+There are no labels in the loss. The target is the input. Labels are used only to select normal data and to evaluate.
+
+=== ae-blanks
+type: blanks
+title: Encoder and decoder
+block: model
+min: 4
+mode: type
+run: import torch, torch.nn as nn
+--- learn
+The decoder is the mirror of the encoder. The last layer must give back as many numbers as came in. It has no ReLU, because standardised features can be negative and ReLU never gives a negative number.
+--- task
+Fill the gaps: 20 features → 8 → 3 → 8 → 20.
+--- code
+class Autoencoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Linear(20, 8), nn.ReLU(),
+            nn.Linear(⟦8⟧, ⟦3⟧),
+        )
+        self.decoder = nn.Sequential(
+            nn.Linear(⟦3⟧, 8), nn.⟦ReLU⟧(),
+            nn.Linear(8, ⟦20⟧),
+        )
+
+    def forward(self, x):
+        code = self.⟦encoder⟧(x)
+        return self.⟦decoder⟧(code)
+
+assert Autoencoder()(torch.randn(4, 20)).shape == (4, 20)
+--- why
+If the bottleneck is as big as the input, the network can simply copy everything, attacks included. Then the error is low for all samples.
+
+=== sample-error
+type: code
+title: One error per sample
+block: eval
+min: 5
+--- learn
+For training we need one number per batch. For detection we need one number per **sample**, to know which one is strange.
+
+```
+diff² = [[0, 4],     sample 1
+         [1, 1]]     sample 2
+
+mean of everything : 1.5
+mean(dim=1)        : [2, 1]
+```
+
+`dim=1` walks across the features of each row.
+--- task
+Write `reconstruction_error(model, X)`. It returns one mean squared error per sample, with the model in evaluation mode and without gradients.
+--- given
+import torch
+--- starter
+def reconstruction_error(model, X):
+    # TODO
+    pass
+--- solution
+def reconstruction_error(model, X):
+    model.eval()
+    with torch.no_grad():
+        X_hat = model(X)
+        return ((X_hat - X) ** 2).mean(dim=1)
+--- tests
+class Fake(nn.Module):
+    seen = None
+    def forward(self, x):
+        self.seen = (self.training, torch.is_grad_enabled()); return x * 0
+f = Fake()
+e = reconstruction_error(f, torch.tensor([[0., 2.], [1., 1.], [3., 4.]]))
+check("One error per sample", lambda: tuple(e.shape) == (3,))
+check("The errors are 2, 1 and 12.5", lambda: near(e, [2, 1, 12.5]))
+check("Evaluation mode, no gradients", lambda: f.seen == (False, False))
+--- hints
+`((X_hat - X) ** 2).mean(dim=1)`
+
+=== debug-ae
+type: debug
+title: Debug: an autoencoder trained like a classifier
+block: train
+min: 7
+--- learn
+The five training lines stay. For an autoencoder only the target changes: compare the output with the **input**.
+--- task
+A colleague copied the training loop of a classifier. The loader gives normal and attack samples (0 = normal, 1 = attack). Two things must change.
+--- given
+import torch
+import torch.nn as nn
+
+criterion = nn.MSELoss()
+--- starter
+def train_ae(model, loader, optimizer, epochs):
+    for epoch in range(epochs):
+        model.train()
+        for X, y in loader:
+            optimizer.zero_grad()
+            outputs = model(X)
+            loss = criterion(outputs, y.float().unsqueeze(1))
+            loss.backward()
+            optimizer.step()
+--- solution
+def train_ae(model, loader, optimizer, epochs):
+    for epoch in range(epochs):
+        model.train()
+        for X, y in loader:
+            X = X[y == 0]
+            optimizer.zero_grad()
+            outputs = model(X)
+            loss = criterion(outputs, X)
+            loss.backward()
+            optimizer.step()
+--- tests
+from torch.utils.data import TensorDataset, DataLoader
+torch.manual_seed(1)
+n = torch.randn(96, 1) * torch.tensor([[1., 1., 1.]])
+a = torch.randn(32, 1) * torch.tensor([[1., -1., 1.]]) * 2
+X = torch.cat([n, a]); y = torch.tensor([0] * 96 + [1] * 32)
+seen = []
+class AE(nn.Module):
+    def __init__(self):
+        super().__init__(); self.e = nn.Linear(3, 1); self.d = nn.Linear(1, 3)
+    def forward(self, x):
+        seen.append(x.detach().clone()); return self.d(self.e(x))
+m = AE()
+import warnings; warnings.simplefilter("ignore")
+train_ae(m, DataLoader(TensorDataset(X, y), batch_size=32, shuffle=True), torch.optim.Adam(m.parameters(), lr=.05), 40)
+check("The model trains on normal samples only", lambda: all(near(b[:, 0], b[:, 1]) for b in seen), "X[y == 0] keeps the normal rows of the batch.")
+err = lambda z: ((m(z) - z) ** 2).mean().item()
+check("Normal samples are rebuilt well", lambda: err(n) < .1, "What should the output be compared with?")
+check("Attacks have a much higher error", lambda: err(a) > 5 * err(n))
+--- bugs
+The loss compares the output with the label `y`. | The network learns to write 0 or 1 in all its outputs. It does not learn to rebuild the input, so the reconstruction error has no meaning and cannot separate attacks from normal data. | The input is the target: `loss = criterion(outputs, X)`.
+Attack samples are used for training. | The autoencoder learns to rebuild the attacks too. Their error becomes small, they fall below the threshold, and recall drops. | Train on normal data only, for example `X = X[y == 0]`.
+
+=== memory-ae
+type: memory
+title: From memory: threshold and alarm
+block: eval
+min: 7
+--- learn
+The threshold is a decision made **before** the test. We look at errors of normal training data and cut at a high percentile. With 95 we accept that about 5% of normal samples raise a false alarm.
+
+`torch.quantile` and `np.percentile` do the same job. `np.percentile(errors, 95)` accepts a list, an array or a tensor.
+--- task
+Write `detect(model, X_train_normal, X_test)`. Use the mean squared error per sample, a threshold at the 95th percentile of the training errors, and return a list or array with 1 for anomaly and 0 for normal.
+--- given
+import numpy as np
+import torch
+--- starter
+
+--- solution
+def detect(model, X_train_normal, X_test):
+    model.eval()
+    with torch.no_grad():
+        train_err = ((model(X_train_normal) - X_train_normal) ** 2).mean(dim=1)
+        test_err = ((model(X_test) - X_test) ** 2).mean(dim=1)
+    threshold = np.percentile(train_err.numpy(), 95)
+    return (test_err.numpy() > threshold).astype(int)
+--- tests
+class Zero(nn.Module):
+    seen = []
+    def forward(self, x):
+        self.seen.append((self.training, torch.is_grad_enabled())); return x * 0
+tr = torch.arange(100).float().sqrt().unsqueeze(1) * torch.ones(1, 2)
+m = Zero()
+g = np.asarray([int(v) for v in detect(m, tr, torch.tensor([[1., 1.], [9., 9.], [11., 11.], [0., 20.]]))])
+check("Small errors are normal, big errors are anomalies", lambda: list(g) == [0, 0, 1, 1])
+check("The threshold comes from the training errors", lambda: [int(v) for v in detect(m, tr, torch.tensor([[11., 11.], [12., 12.]]))] == [1, 1])
+check("Evaluation mode, no gradients", lambda: not any(a or b for a, b in m.seen))
+check("About 5% of the normal training data raises an alarm", lambda: sum(int(v) for v in detect(m, tr, tr)) == 5)

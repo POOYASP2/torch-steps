@@ -1,0 +1,1 @@
+{"type":"module","private":true,"scripts":{"dump":"node tests/dump.mjs"}}
