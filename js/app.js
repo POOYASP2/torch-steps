@@ -4,7 +4,7 @@ import { views } from "./exercises.js";
 import { store } from "./store.js";
 
 const FILES = ["00-core", "01-basics", "02-ffnn", "03-rnn", "04-cnn", "05-gnn", "06-embeddings", "07-shallow-ad", "08-deep-ad", "09-word2vec", "10-darkvec", "11-transformers", "12-pretrained", "13-final"];
-const TYPES = { order: "Build the diagram", sort: "Sort", quiz: "Questions", blanks: "Fill the gaps", code: "Complete the code", debug: "Debug", memory: "Write from memory", lab: "Experiment" };
+const TYPES = { lesson: "Lesson", order: "Build the diagram", sort: "Sort", quiz: "Questions", blanks: "Fill the gaps", code: "Complete the code", debug: "Debug", memory: "Learn it by heart", lab: "Experiment" };
 const BLOCKS = { data: "Data", model: "Model", loss: "Loss and optimizer", train: "Training", eval: "Evaluation", all: "Whole program" };
 const main = document.getElementById("main"), top = document.getElementById("top");
 let units, all;
@@ -26,16 +26,16 @@ function home() {
   const c = core(), done = c.filter(e => store.done(e.id)), again = all.filter(e => store.done(e.id)?.again), next = c.find(e => !store.done(e.id));
   const file = h("input", { type: "file", accept: ".json", class: "sr", tabindex: -1, async onchange() { try { store.load(await file.files[0].text()); home(); } catch { status.textContent = "This file is not a torch-steps progress file."; } } });
   const status = h("span", { role: "status" });
-  const chip = e => { const d = store.done(e.id); return h("a", { class: `step${d ? d.again ? " again" : " done" : ""}${e.optional ? " opt" : ""}`, "data-b": e.block, href: link(e), title: `${TYPES[e.type]}, ${e.min} min${e.optional ? ", extra" : ""}` }, e.title, d && h("span", { class: "sr" }, d.again ? "practise again" : "done")); };
+  const chip = e => { const d = store.done(e.id); return h("a", { class: `step${d ? d.again ? " again" : " done" : ""}${e.optional ? " opt" : ""}${e.type === "lesson" ? " les" : ""}`, "data-b": e.block, href: link(e), title: `${TYPES[e.type]}, ${e.min} min${e.optional ? ", extra" : ""}` }, e.title, d && h("span", { class: "sr" }, d.again ? "practise again" : "done")); };
   let sure = false;
   main.replaceChildren(h("div", { class: "home" },
     h("h1", {}, "Write PyTorch without looking it up"),
-    h("p", { class: "lead" }, `${all.length} short exercises in about ${Math.round(sum(c) / 60)} hours. You start with diagrams, then fill gaps, complete code, find bugs, and at the end you write a whole program from memory.`),
+    h("p", { class: "lead" }, `Learn one small idea at a time, answer a quick question about it, then use it in an exercise. ${all.filter(e => e.type === "lesson").length} short lessons and ${all.filter(e => e.type !== "lesson").length} exercises, about ${Math.round(sum(c) / 60)} hours.`),
     h("div", { class: "start" }, next ? h("a", { class: "btn main", href: link(next) }, done.length ? "Continue" : "Start") : h("strong", {}, "You finished the whole path."), next && h("span", {}, `${next.title} (${next.min} min)`)),
     h("div", { class: "bar", role: "progressbar", "aria-label": "Progress", "aria-valuenow": done.length, "aria-valuemax": c.length }, h("i", { style: `width:${done.length / c.length * 100}%` })),
     h("div", { class: "barnote" }, h("span", {}, `${done.length} of ${c.length} done`), h("span", {}, `about ${hours(sum(c) - sum(done))} left`)),
     again.length > 0 && h("div", { class: "note" }, h("h2", {}, "Practise these again"), h("div", { class: "steps" }, again.map(chip))),
-    h("div", { class: "key" }, Object.entries(BLOCKS).map(([k, v]) => h("span", { "data-b": k }, v)), "Dashed border: extra, not in the 8 hours"),
+    h("div", { class: "key" }, Object.entries(BLOCKS).map(([k, v]) => h("span", { "data-b": k }, v)), h("span", { class: "nokey" }, "Filled: lesson"), h("span", { class: "nokey" }, "Dashed: extra, not counted in the hours")),
     units.map(u => h("section", { class: "unit" }, h("div", { class: "no" }, u.chapter || (u.unit === "core" ? "0" : "★")),
       h("div", {}, h("h2", {}, u.title), h("p", {}, u.sub), h("p", {}, hours(sum(u.exercises.filter(e => !e.optional))))), h("div", { class: "steps" }, u.exercises.map(chip)))),
     h("div", { class: "foot" },
@@ -56,11 +56,16 @@ function exercise(ex) {
     end.replaceChildren(h("div", { class: "res good" }, h("h2", {}, again ? "Seen, not yet learned" : text || "Solved"), again && h("p", {}, "This one is now in your list to practise again."), ex.why && md(ex.why)));
     end.scrollIntoView({ block: "nearest" });
   };
+  const nav = () => h("div", { class: "next" }, prev ? h("a", { class: "btn", href: link(prev) }, "Back") : h("span"), go);
+  if (ex.type === "lesson") {
+    main.replaceChildren(h("section", { class: "do lesson", "data-b": ex.block }, h("div", { class: "tag" }, h("b", {}, BLOCKS[ex.block]), h("span", {}, "Lesson"), h("span", {}, `${ex.min} min`)), h("h1", {}, inline(ex.title)), ...views.lesson(ex, finish), end, nav()));
+    return scrollTo(0, 0);
+  }
   const read = h("section", { class: "read", "data-b": ex.block },
     h("div", { class: "tag" }, h("b", {}, BLOCKS[ex.block]), h("span", {}, TYPES[ex.type]), h("span", {}, `${ex.min} min`), ex.optional && h("span", {}, "Extra")),
     h("h1", {}, inline(ex.title)), md(ex.learn), h("div", { class: "job" }, h("h2", {}, "Your task"), md(ex.task)));
   const work = h("section", { class: "do", "data-b": ex.block, "aria-label": "Workspace" });
-  work.append(...views[ex.type](ex, finish).filter(Boolean), end, h("div", { class: "next" }, prev ? h("a", { class: "btn", href: link(prev) }, "Back") : h("span"), go));
+  work.append(...views[ex.type](ex, finish).filter(Boolean), end, nav());
   main.replaceChildren(h("div", { class: "work" }, read, work)); scrollTo(0, 0);
 }
 

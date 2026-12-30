@@ -3,6 +3,64 @@ title: Transformers
 sub: Queries, keys and values: attention in six lines.
 chapter: 11
 
+=== les-attention
+type: lesson
+title: Which words matter?
+block: model
+min: 6
+--- steps
+@@ What does "it" mean?
+"The server crashed because **it** was full." To understand "it", you look back at "server". **Attention** lets every word look at all other words and decide which ones matter.
+@@ Query, key, value
+Think of a library:
+
+- **Query** Q: what I am looking for
+- **Key** K: the label on each book
+- **Value** V: what is written in the book
+
+We compare the query with every key. Then we read more from the books that fit better.
+?? What is the query of "it" compared with?
+* The keys of all words
+- The values of all words
+> Labels first, content later.
+@@ Compare: scores
+The comparison is a dot product. For all words at once it is a matrix product: `Q @ K.transpose(-2, -1)`. `transpose` turns the table on its side, so that the shapes fit.
+
+With 6 words we get 6 x 6 scores: every word with every word.
+@@ Shares that sum to 1
+Softmax turns the scores of one word into shares:
+
+```
+[2.0, 1.0, 0.1]  ->  [0.66, 0.24, 0.10]
+```
+
+`dim=-1` means: along each row. So each word gives away 100% of its attention.
+?? The shares of one word are 0.7, 0.2 and ... ?
+* 0.1
+- 0.9
+> Together they are 1.
+@@ Mix the values
+The output of a word is a mix of all values, using these shares.
+
+Shares [0.5, 0.5], values 10 and 20: 0.5 · 10 + 0.5 · 20 = 15.
+?? Shares [0.9, 0.1], values 10 and 20. What is the output?
+- 15
+* 11
+- 30
+> 9 + 2 = 11, close to the first value.
+@@ Why divide?
+Long vectors give very big scores. Then softmax gives nearly 100% to one word, and learning stops. So we divide the scores by the square root of the vector length `d`. In Python: `math.sqrt(d)`.
+
+`K.shape[-1]` is the last number of the shape, so it is `d`.
+@@ The formula in three lines
+?_ Fill the gaps.
+scores = Q @ K.⟦transpose⟧(-2, -1) / math.⟦sqrt⟧(d)
+weights = torch.⟦softmax⟧(scores, dim=⟦-1⟧)
+output = weights @ ⟦V⟧
++ Q
++ relu
+> Compare, scale, make shares, mix the values.
+
 === attn-map
 type: order
 title: The path of self-attention
@@ -159,7 +217,7 @@ torch.triu(torch.ones(3, 3), diagonal=1)
 #  [0, 0, 0]]
 ```
 
-`scores.masked_fill(mask, value)` writes `value` where `mask` is True.
+`.bool()` turns 1 and 0 into True and False. `scores.masked_fill(mask, value)` writes `value` where `mask` is True.
 --- task
 Write `causal_weights(scores)` for a square [n, n] matrix of scores.
 --- given
@@ -190,7 +248,8 @@ check("Each row still sums to 1", lambda: near(causal_weights(torch.randn(5, 5))
 type: memory
 title: From memory: a self-attention layer
 block: model
-min: 7
+min: 10
+optional: yes
 --- learn
 Say the sentence and write it down: three linear layers, compare, scale, softmax, weighted mean.
 --- task
@@ -215,6 +274,21 @@ class SelfAttention(nn.Module):
         scores = Q @ K.transpose(-2, -1) / math.sqrt(self.d_k)
         weights = torch.softmax(scores, dim=-1)
         return weights @ V
+--- hide
+super wq wk wv forward transpose sqrt softmax V return
+--- notes
+=
+=
+Prepare the module.
+Layer wq, from d_model to d_k.
+Layer wk, the same sizes.
+Layer wv, the same sizes.
+Remember d_k for the scaling.
+=
+Q, K and V: put x through the three layers.
+Compare every query with every key, divide by the root of d_k.
+Shares that sum to 1 in each row (softmax).
+Mix the values with these shares.
 --- tests
 m = SelfAttention(8, 4); x = torch.randn(2, 5, 8)
 check("The output has shape [2, 5, 4]", lambda: tuple(m(x).shape) == (2, 5, 4))

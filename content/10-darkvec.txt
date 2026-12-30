@@ -3,6 +3,32 @@ title: DarkVec
 sub: The same idea with IP addresses as words.
 chapter: 10
 
+=== les-dark
+type: lesson
+title: IP addresses as words
+block: data
+min: 3
+--- steps
+@@ A phone that nobody uses
+Imagine a phone number that you never gave to anybody. If it rings, something is strange. A **darknet** is a range of IP addresses that nobody uses. Everything that arrives there is suspicious.
+@@ Sentences of senders
+**DarkVec** treats each sender IP as a word. The senders that knock on the same port, one after the other, form a sentence:
+
+port 23: `A B A C`
+
+Then it runs Word2Vec on these sentences.
+?? What is a "word" in DarkVec?
+- A port
+* A sender IP
+- A packet
+> The ports decide which sentence it goes into.
+@@ Similar behaviour, similar vector
+Two infected machines of the same botnet scan the same ports at the same time. They are neighbours in the sentences, so they get similar vectors.
+?? We know that A is a bot, and the vector of X is very close to A. What do we think about X?
+* It is probably also a bot
+- Nothing
+> This is the idea of k-nearest neighbours: ask the closest ones.
+
 === dark-map
 type: order
 title: From raw packets to groups of scanners

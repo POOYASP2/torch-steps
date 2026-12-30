@@ -3,6 +3,51 @@ title: Pretrained models
 sub: Tokenizers, frozen layers and gentle fine-tuning.
 chapter: 12
 
+=== les-pretrained
+type: lesson
+title: Do not start from zero
+block: model
+min: 5
+--- steps
+@@ A trained helper
+Somebody else trained a big model on a huge amount of text. It already knows how language works. This is **pre-training**. We take this model and teach it our small task. This is **fine-tuning**.
+?? Which phase needs our labelled examples?
+- Pre-training
+* Fine-tuning
+> Pre-training hides words in normal text and lets the model guess them. No labels are needed.
+@@ Two parts
+- `model.encoder`: the pre-trained part, it knows a lot
+- `model.classifier`: a new last layer for our task, random at first
+@@ Freeze
+If we have few labels, we may keep the encoder as it is. We **freeze** it: its weights get no gradient, so nobody changes them.
+
+```
+for param in model.encoder.parameters():
+    param.requires_grad = False
+```
+
+`parameters()` gives all weights, one after the other.
+?? What happens to frozen weights in `optimizer.step()`?
+* They stay the same
+- They become zero
+> No gradient, no change.
+@@ Small steps
+What we do train gets a very small learning rate, such as `5e-5` (0.00005). Big steps would destroy what the model knows. The usual optimizer here is `AdamW`, a version of Adam.
+@@ Count what still learns
+`p.numel()` counts the numbers in a tensor. A layer from 10 to 4 has 10 · 4 weights and 4 biases: 44.
+?_ Count only the weights that learn.
+sum(p.⟦numel⟧() for p in model.⟦parameters⟧() if p.⟦requires_grad⟧)
++ backward
+> Go through all weights, keep the trainable ones, add up their sizes.
+@@ Words are cut into pieces
+A **tokenizer** cuts rare words into pieces: "Emotet" becomes `Emo` and `##tet`. It also adds special marks at the start and the end.
+
+If every word has a label, each piece gets the label of its word. The special marks get **-100**, which means "ignore me" for the loss.
+?? "Emotet" has label 5. Which labels do its two pieces get?
+* 5 and 5
+- 5 and -100
+> Both pieces belong to the same word.
+
 === ft-map
 type: order
 title: Two phases
@@ -110,6 +155,7 @@ type: code
 title: One word, several tokens
 block: data
 min: 8
+optional: yes
 --- learn
 In **named entity recognition** each word has a label: malware name, system, or nothing. The tokenizer splits words into pieces, so there are more tokens than labels:
 

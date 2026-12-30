@@ -149,8 +149,112 @@ export const views = {
     return [h("div", { class: "labs" }, buttons), h("div", { class: "row" }, go), msg];
   },
 
-  code: editorView, debug: editorView, memory: editorView,
+  lesson(ex, finish) {
+    const n = ex.cards.length, segs = ex.cards.map(() => h("i")), stage = h("div", { class: "card", tabindex: -1 }), known = new Set();
+    let at = 0;
+    const next = h("button", { class: "btn main", type: "button", onclick() { if (at < n - 1) { at++; show(true); } else { segs[at].className = "on"; finish(false, "Lesson finished"); } } });
+    const back = h("button", { class: "plain", type: "button", onclick() { at--; show(true); } }, "Previous card");
+    function show(move) {
+      const c = ex.cards[at], msg = live(), i = at;
+      segs.forEach((s, k) => { s.className = k < at ? "on" : k === at ? "now" : ""; });
+      const free = () => { known.add(i); next.disabled = false; };
+      next.textContent = at < n - 1 ? "Continue" : "Finish the lesson"; next.disabled = !!c.kind && !known.has(at); back.hidden = !at;
+      const good = () => { free(); msg.replaceChildren(h("p", { class: "yes" }, h("strong", {}, "Right. "), inline(c.why))); next.focus({ preventScroll: true }); next.scrollIntoView({ block: "nearest" }); };
+      const no = t => msg.replaceChildren(h("p", { class: "hint" }, t));
+      const q = c.kind && { choice: askChoice, gaps: askGaps, lines: askLines }[c.kind](c, good, no);
+      stage.replaceChildren(h("p", { class: "count" }, `Card ${at + 1} of ${n}`), h("h2", {}, inline(c.title)), md(c.text), ...(q ? [h("div", { class: "ask" }, h("p", {}, h("strong", {}, inline(c.ask))), q, msg)] : []));
+      if (move) { stage.focus({ preventScroll: true }); scrollTo(0, 0); stage.closest(".do")?.scrollTo(0, 0); }
+    }
+    show();
+    return [h("div", { class: "segs", "aria-hidden": "true" }, segs), stage, h("div", { class: "row" }, next, back)];
+  },
+
+  code: editorView, debug: editorView,
+
+  // From memory, in five small steps: read, order, gaps, with notes, alone.
+  memory(ex, finish) {
+    const key = ex.id + "~step", box = h("div", { class: "stage" });
+    const table = () => h("div", { class: "lines" }, ex.rows.filter(r => r.code.trim()).map(r => h("div", { class: "ln" }, h("pre", {}, code(r.code)), h("span", {}, r.note === "=" ? "" : inline(r.note)))));
+    const text = ex.rows.map(r => r.code).filter(l => l.trim());
+    const peek = () => {
+      const out = h("div"); let t;
+      return h("div", {}, h("button", { class: "btn", type: "button", onclick() { clearTimeout(t); out.replaceChildren(table()); t = setTimeout(() => out.replaceChildren(), 10000); } }, "Peek for 10 seconds"), out);
+    };
+    const quick = make => { const msg = live(); return h("div", { class: "stage" }, make(() => done(), t => msg.replaceChildren(h("p", { class: "hint" }, t))), msg); };
+    const steps = [
+      ["Read", "Read every line and its reason. You do not have to remember anything yet.", () => h("div", { class: "stage" }, table(), h("div", { class: "row" }, h("button", { class: "btn main", type: "button", onclick: () => done() }, "I have read it")))],
+      ["Order", "Build the same program. Which line comes next?", () => quick((g, n) => askLines({ lines: text }, g, n))],
+      ["Gaps", "Put the missing words back.", () => quick((g, n) => askGaps({ pieces: hide(text.join("\n"), ex.hide.split(/\s+/)), extra: [] }, g, n))],
+      ["With notes", "The reasons are still there as comments. Write the code line under each comment, then run the checks.", () => h("div", { class: "stage" }, peek(), ...editorView({ ...ex, id: ex.id + "~notes", hints: null,
+        starter: ex.rows.map(r => r.note === "=" ? r.code : r.code.match(/^ */)[0] + "# " + r.note.replace(/`/g, "")).join("\n") }, () => done()).filter(Boolean))],
+      ["Alone", "Now without notes. You may still peek. Take as many tries as you like.", () => h("div", { class: "stage" }, peek(), ...editorView(ex, finish).filter(Boolean))],
+    ];
+    let reached = Math.min(steps.length - 1, Number(store.code(key)) || 0), at = reached;
+    const tabs = steps.map(([name], i) => h("button", { class: "tab", type: "button", onclick() { at = i; show(); } }, `${i + 1}. ${name}`));
+    const bar = h("div", { class: "tabs", role: "group", "aria-label": "Steps" }, tabs);
+    function done() {
+      reached = Math.max(reached, at + 1); store.setCode(key, String(reached));
+      box.querySelector(".go")?.remove(); mark();
+      if (at === 0) { at = 1; return show(); }
+      const go = h("div", { class: "go res good" }, h("h2", {}, "Right"), h("button", { class: "btn main", type: "button", onclick() { at++; show(); } }, "Next step: " + steps[at + 1][0]));
+      box.append(go); go.scrollIntoView({ block: "nearest" });
+    }
+    function mark() { tabs.forEach((t, i) => { t.setAttribute("aria-current", i === at ? "step" : "false"); t.classList.toggle("did", i < reached); }); }
+    function show() { mark(); box.replaceChildren(h("p", { class: "todo" }, steps[at][1]), steps[at][2]()); bar.scrollIntoView({ block: "nearest" }); }
+    show();
+    return [bar, box];
+  },
 };
+
+// Three small questions. good() is called when the answer is right, no(text) after a wrong try.
+function askChoice(c, good, no) {
+  const opts = shuffle(c.options).map(o => h("button", { class: "opt", type: "button", "data-t": o, onclick(e) {
+    if (o === c.right) { opts.forEach(b => { b.disabled = true; }); e.currentTarget.classList.add("right"); good(); }
+    else { e.currentTarget.classList.add("wrong"); e.currentTarget.disabled = true; no("Not this one. Look at the example again and try another answer."); }
+  } }, inline(o)));
+  return h("div", { class: "opts" }, opts);
+}
+function askGaps(c, good, no) {
+  const holes = [], marks = []; let src = "";
+  for (const p of c.pieces) {
+    if (p.text !== undefined) { src += p.text; continue; }
+    const el = h("span", { class: "hole" }); holes.push({ el, a: p.answers });
+    marks.push({ from: src.length, to: src.length + p.answers[0].length, el }); src += p.answers[0];
+  }
+  const text = h("pre", { class: "gap" }, code(src, marks));
+  const now = () => { holes.forEach(x => x.el.classList.remove("now")); const x = holes.find(x => !x.el.matches(".ok")); x?.el.classList.add("now"); return x; };
+  const bank = h("div", { class: "bank" }, shuffle([...holes.map(x => x.a[0]), ...c.extra]).map(t => h("button", { class: "piece", type: "button", "data-t": t, onclick(e) {
+    const x = now(); if (!x) return;
+    if (!x.a.includes(t)) return no("That piece does not fit in the marked gap. Try another one.");
+    e.currentTarget.remove(); x.el.append(h("span", { class: "piece" }, code(t))); x.el.classList.add("ok"); no("");
+    if (!now()) { bank.remove(); good(); }
+  } }, code(t))));
+  now();
+  return h("div", { class: "stage" }, text, bank);
+}
+function askLines(c, good, no) {
+  const out = h("pre", { class: "built" }), pick = h("div", { class: "pick" });
+  let i = 0;
+  const draw = () => {
+    if (i === c.lines.length) { pick.remove(); return good(); }
+    const left = [...new Set(c.lines.slice(i + 1).filter(l => l !== c.lines[i]))].slice(0, 3);
+    pick.replaceChildren(...shuffle([c.lines[i], ...left]).map(l => h("button", { class: "piece", type: "button", "data-t": l, onclick() {
+      if (l !== c.lines[i]) return no("In this program that line comes later. What has to happen first?");
+      no(""); out.append(h("div", {}, code(l))); i++; draw();
+      out.scrollTop = out.scrollHeight;
+    } }, code(l.trim()))));
+  };
+  draw();
+  return h("div", { class: "stage" }, out, pick);
+}
+// Turns the first place of every word in the list into a gap.
+function hide(src, words) {
+  const body = src.replace(/^ *(def |class |#).*$/gm, l => " ".repeat(l.length));   // prefer the lines that do the work
+  const spots = words.map(w => { const re = new RegExp(`(?<![\\w])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w])`), m = body.match(re) || src.match(re); if (!m) throw new Error("not in the code: " + w); return { at: m.index, w }; }).sort((a, b) => a.at - b.at);
+  const out = []; let pos = 0;
+  for (const s of spots) { out.push({ text: src.slice(pos, s.at) }, { answers: [s.w] }); pos = s.at + s.w.length; }
+  return [...out, { text: src.slice(pos) }];
+}
 
 function chart(ref, now, name) {
   const W = 620, H = 260, L = 44, R = 14, T = 14, B = 34, n = ref.length;
@@ -207,13 +311,19 @@ function editorView(ex, finish) {
     if (!r.ok && tries >= 2) sol.hidden = false;
   }
   const reset = h("button", { class: "plain", onclick() { view.dispatch(doc((ex.starter || "") + "\n")); store.setCode(ex.id, null); clearTimeout(timer); setTimeout(() => store.setCode(ex.id, null), 350); msg.replaceChildren(); } }, "Start again");
-  const hint = ex.hints && h("button", { class: "btn", onclick() { hints.append(h("div", { class: "hint" }, inline(ex.hints[hintAt++]))); hint.textContent = "Next hint"; if (hintAt >= ex.hints.length) hint.remove(); } }, "Hint");
+  const tips = ex.hints || (ex.bugList && ex.bugList.map(b => b.what));
+  const hint = tips && h("button", { class: "btn", onclick() { hints.append(h("div", { class: "hint" }, inline(tips[hintAt++]))); hint.textContent = "Next hint"; if (hintAt >= tips.length) hint.remove(); } }, "Hint");
   const sol = h("button", { class: "plain", hidden: true, onclick() {
     helped = true; sol.remove();
     hints.append(h("div", { class: "given" }, h("p", {}, "One correct version. Read it, close it, then write it yourself. The exercise will come back in your review list."), h("details", { open: true }, h("summary", {}, "Solution"), h("pre", {}, code(ex.solution)))));
   } }, "Show the solution");
+  const easy = ex.type === "code" && h("details", { class: "easy" }, h("summary", {}, "Too fast? Build it line by line first"));
+  easy && easy.addEventListener("toggle", () => {
+    const note = live();
+    easy.append(askLines({ lines: ex.solution.split("\n").filter(l => l.trim()) }, () => note.replaceChildren(h("p", {}, h("strong", {}, "That is the whole program. "), "Now write it yourself in the editor.")), t => note.replaceChildren(h("p", { class: "hint" }, t))), note);
+  }, { once: true });
   const given = ex.given && h("details", { class: "given", open: ex.given.split("\n").length < 9 }, h("summary", {}, "Already in memory (you do not need to write this)"), h("pre", {}, code(ex.given)));
-  return [given, box, h("div", { class: "row" }, run, hint, h("span", { class: "push" }), sol, reset), hints, msg, after];
+  return [given, easy, box, h("div", { class: "row" }, run, hint, h("span", { class: "push" }), sol, reset), hints, msg, after];
 }
 
 function explain(ex, done) {

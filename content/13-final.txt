@@ -139,9 +139,9 @@ Accuracy is used for imbalanced classes. | The big class decides almost the whol
 type: memory
 title: From memory: the whole program
 block: all
-min: 16
+min: 19
 --- learn
-This is the goal of the whole course: a complete program from an empty page. Use the five blocks as comments and fill them one by one.
+This is the goal of the whole course: a complete program. You build it in five steps, from reading to writing alone. The five blocks stay as comments, so you can fill them one by one.
 
 You may skip early stopping here. Correct and complete is better than long.
 --- task
@@ -204,6 +204,32 @@ def run(X_train, y_train, X_test, y_test, n_classes):
     with torch.no_grad():
         preds = model(X_test).argmax(dim=1)
     return f1_score(y_test, preds.numpy(), average="macro")
+--- hide
+fit_transform float32 long DataLoader ReLU n_classes CrossEntropyLoss Adam train zero_grad backward step eval no_grad argmax f1_score
+--- notes
+=
+Make a StandardScaler.
+fit_transform the training features, make a float32 tensor.
+Only transform the test features, make a float32 tensor.
+Make y_train a long tensor.
+Dataset and shuffled loader, batch size 32.
+=
+First layer to 32 neurons, then ReLU.
+Last layer: 32 to n_classes.
+=
+Cross-entropy loss.
+Adam for the model's parameters, learning rate 0.01.
+Repeat for 30 epochs.
+Training mode.
+Every batch.
+Empty the gradients.
+Loss of the model's answers.
+Compute the gradients.
+Change the weights.
+Test mode.
+Do not store anything for backward().
+Best class for each test row.
+Macro-F1: right answers first, predictions second.
 --- tests
 rng = np.random.default_rng(3)
 def data(n):

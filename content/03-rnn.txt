@@ -3,6 +3,62 @@ title: RNN and LSTM
 sub: Data with an order: time series, logs and command sequences.
 chapter: 3
 
+=== les-memory
+type: lesson
+title: Reading with a memory
+block: model
+min: 5
+--- steps
+@@ Order matters
+"login, then delete files" is not the same as "delete files, then login". An FFNN has no idea of before and after. An **RNN** reads one step after the other.
+@@ The hidden state
+While it reads, the RNN keeps a memory, a small row of numbers. It is called the **hidden state** `h`. At each step it mixes the new input with the old memory.
+
+command 1 → h1 → command 2 → h2 → command 3 → h3
+?? What does h3 know about?
+- Only command 3
+* Commands 1, 2 and 3
+> The memory is passed on from step to step.
+@@ Three dimensions
+A table had [rows, columns]. Sequences have one more: **[batch, steps, features]**.
+
+32 sessions, 24 steps each, 8 numbers per step: [32, 24, 8].
+?? 10 sensors, 60 minutes each, 2 numbers per minute. What is the shape?
+* [10, 60, 2]
+- [60, 2, 10]
+- [10, 120]
+> Batch, steps, features.
+@@ The layer
+```
+rnn = nn.RNN(8, 64, batch_first=True)
+```
+
+- 8: numbers per step (`input_size`)
+- 64: size of the memory (`hidden_size`)
+- `batch_first=True`: the batch is the first dimension
+
+The number of steps is not written. The same layer reads short and long sequences.
+@@ Two results
+```
+out, h = rnn(x)
+```
+
+- `out`: the memory after **every** step, [32, 24, 64]
+- `h`: only the **last** memory, [1, 32, 64]
+
+`h[-1]` has the shape [32, 64]: one summary for each session. In Python, `-1` means "the last one".
+?? We want one decision for a whole session. What do we use?
+- `out`
+* `h[-1]`
+- `x`
+> The last memory has seen the whole session.
+@@ RNN plus one linear layer
+?_ Complete the forward pass.
+out, h = self.⟦rnn⟧(x)
+return self.fc(⟦h[-1]⟧)
++ out
+> The RNN makes the summary, the linear layer decides.
+
 === rnn-shapes
 type: quiz
 title: Three numbers and two outputs
@@ -65,6 +121,40 @@ logits = fc(x)
 --- why
 We use `h[-1]`, the hidden state after the last step, because it has seen the whole session.
 
+=== les-window
+type: lesson
+title: Slices: cut a piece out of a row
+block: data
+min: 3
+optional: yes
+--- steps
+@@ From here to there
+`s[1:3]` takes a piece: start at place 1, stop **before** place 3.
+
+```
+s = [10, 20, 30, 40, 50]
+s[0:3]    # [10, 20, 30]
+s[3]      # 40
+```
+?? `s = [10, 20, 30, 40, 50]`. What is `s[1:4]`?
+* [20, 30, 40]
+- [20, 30, 40, 50]
+- [10, 20, 30]
+> Place 4 is not included.
+@@ Leave one side open
+```
+s[:4]    # from the start to before place 4
+s[4:]    # from place 4 to the end
+```
+
+With this you can cut a time series into past and future.
+?? The past must be training and the future must be the test. Which is the training part?
+- `X[80:]`
+* `X[:80]`
+> `[:80]` takes the first, oldest 80.
+@@ Never shuffle time
+If you split a time series at random, the model trains on Tuesday and Thursday and is tested on Wednesday. It has seen the future. So cut once: old data for training, new data for the test.
+
 === windows
 type: code
 title: Cut a series into windows
@@ -120,6 +210,7 @@ type: debug
 title: Debug: a model that knows the future
 block: data
 min: 5
+optional: yes
 --- learn
 For a time series the test must look like real life: we know the past, and we predict the future.
 --- task
@@ -147,11 +238,48 @@ check("Inputs and targets still match", lambda: near(b * 2, d) and near(a * 2, c
 --- bugs
 The windows are split at random, without respect for time. | Training contains windows that are newer than test windows, and neighbouring windows overlap almost completely. The model has already seen the future of the test samples. This is leakage through time, so the test error is too low and says nothing about real forecasting. | Split by time: `cut = int(0.8 * len(X))`, train on `X[:cut]` and test on `X[cut:]`. (`shuffle=False` in `train_test_split` also works.)
 
+=== les-pad
+type: lesson
+title: Short and long sessions together
+block: data
+min: 3
+optional: yes
+--- steps
+@@ A tensor is a full box
+One session has 3 commands, another has 5. They cannot be rows of the same tensor, because rows must be equally long.
+@@ Fill up with zeros
+**Padding** adds zeros to the short one:
+
+```
+[7, 2, 9]        ->  [7, 2, 9, 0, 0]
+[4, 4, 1, 6, 3]  ->  [4, 4, 1, 6, 3]
+```
+
+`pad_sequence` does it for a whole list. Its `padding_value` is the number that fills the empty places, normally 0. We also save the real lengths, so that the RNN can skip the zeros.
+?? Sessions with 2, 6 and 4 steps are padded. How long is each one now?
+- 4
+* 6
+- 12
+> All become as long as the longest one.
+@@ Two small Python tools
+`zip(*batch)` takes a list of pairs apart: first all sequences, then all labels.
+
+`torch.stack` puts equal tensors on top of each other and makes one tensor.
+
+```
+torch.stack([torch.tensor(1), torch.tensor(0)])    # tensor([1, 0])
+```
+?? What does `torch.stack` need?
+* Tensors with the same shape
+- Tensors with different lengths
+> That is why padding comes first.
+
 === pad
 type: blanks
 title: Sessions of different length
 block: data
 min: 5
+optional: yes
 mode: drag
 run: import torch; batch = [(torch.ones(3, 2), torch.tensor(1)), (torch.ones(5, 2), torch.tensor(0))]
 --- learn
@@ -228,11 +356,51 @@ check("The first time step still has an influence", early)
 `self.rnn = nn.RNN(input_size, hidden_size, batch_first=True)`
 `out, h = self.rnn(x)` and then `self.fc(h[-1])`
 
+=== les-lstm
+type: lesson
+title: A better memory: LSTM
+block: model
+min: 4
+--- steps
+@@ The RNN forgets
+In a long sequence the early steps fade away. The gradient becomes smaller at each step back in time, so the RNN hardly learns from the beginning.
+@@ A second memory
+An **LSTM** has a second memory, the **cell state** `c`. It runs along the sequence with few changes, so information and gradients survive longer.
+?? What does an LSTM have that an RNN does not have?
+* A cell state
+- A hidden state
+- An input
+> Both have a hidden state `h`.
+@@ It returns a pair
+```
+out, h = rnn(x)          # RNN
+out, (h, c) = lstm(x)    # LSTM
+```
+
+The hidden state and the cell state come together in brackets.
+?? What does `out, h = lstm(x)` put into `h`?
+- The hidden state
+* The pair of hidden state and cell state
+> Then `h[-1]` is the cell state, which is not what we want.
+@@ Read in both directions
+A **bidirectional** LSTM reads forwards and backwards. It gives two summaries: `h[-2]` (forwards) and `h[-1]` (backwards).
+
+We put them side by side with `torch.cat(..., dim=1)`:
+
+```
+torch.cat((h[-2], h[-1]), dim=1)    # [batch, 2 * hidden]
+```
+?? `hidden_size` is 8. How many inputs does the linear layer need now?
+- 8
+* 16
+> Two summaries of 8 numbers.
+
 === debug-lstm
 type: debug
 title: Debug: from RNN to LSTM, in both directions
 block: model
 min: 7
+optional: yes
 --- learn
 Two small changes, two new traps.
 

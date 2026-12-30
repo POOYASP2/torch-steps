@@ -3,6 +3,45 @@ title: GNN
 sub: Data with connections: networks of hosts and call graphs of malware.
 chapter: 5
 
+=== les-graph
+type: lesson
+title: A graph in two tensors
+block: data
+min: 4
+--- steps
+@@ Points and lines
+A graph has **nodes** (points) and **edges** (lines). Example: computers are nodes, and an edge means "these two talk to each other".
+@@ Tensor 1: the nodes
+`x` has one row for each node, with its features: [nodes, features]. 4 computers with 3 numbers each: [4, 3].
+@@ Tensor 2: the edges
+`edge_index` has two rows: from and to. Read it column by column.
+
+```
+edge_index = [[0, 1],     # from
+              [1, 2]]     # to
+```
+
+Column 1: 0 → 1. Column 2: 1 → 2.
+?? What does the column (2, 0) mean?
+* An edge from node 2 to node 0
+- Two edges from node 0
+> The first row says from, the second row says to.
+@@ Both directions
+If A talks to B **and** B to A, we write the line twice: 0 → 1 and 1 → 0.
+?? The graph A - B - C, both directions. How many columns does `edge_index` have?
+- 2
+- 3
+* 4
+> 2 lines, each in 2 directions.
+@@ The same as a matrix
+In an **adjacency matrix** a 1 at row i, column j means: edge from i to j. To change a matrix into `edge_index`, look at every cell and write down where the ones are. `list.append(i)` adds one element to a list.
+?_ Fill the gaps.
+if adj[i, j] == ⟦1⟧:
+    sources.append(⟦i⟧)
+    targets.append(⟦j⟧)
++ 0
+> Row i is the start, column j is the end.
+
 === edge-index
 type: code
 title: Write a graph as numbers
@@ -54,6 +93,62 @@ check("Direction matters", lambda: to_edge_index(torch.tensor([[0, 1], [0, 0]]))
 `if adj[i, j] == 1:` add i to sources and j to targets.
 --- why
 The edges are part of the input. A GNN uses them, and it does not create them.
+
+=== les-message
+type: lesson
+title: Ask your neighbours
+block: model
+min: 5
+--- steps
+@@ One round of messages
+In a GNN layer every node collects the vectors of its neighbours, takes the average, and mixes it with its own vector. This is **message passing**.
+?? Node 1 has the neighbours 0 and 2 with the values 4 and 6. What is their average?
+* 5
+- 10
+- 2
+> (4 + 6) / 2 = 5.
+@@ Two rounds reach further
+After one layer a node knows its neighbours. After two layers it knows the neighbours of its neighbours.
+?? How far does a node see after 2 layers?
+- 1 step
+* 2 steps
+- The whole graph, always
+> Each layer adds one step. Too many layers make all nodes look the same.
+@@ The layer needs the edges
+```
+x = torch.relu(self.conv1(x, edge_index))
+```
+
+`GCNConv` gets two things: the node vectors and the edges. Without the edges it does not know who the neighbours are.
+@@ One vector for the whole graph
+"Is this **program** malware?" is a question about the whole graph. So we take the average of all node vectors. This is **pooling**.
+
+```
+x = global_mean_pool(x, batch)
+```
+?? When do we need pooling?
+* When we want one answer per graph
+- When we want one answer per node
+> For one answer per node we keep the node vectors.
+@@ What is batch?
+Several graphs travel together. `batch` says to which graph each node belongs:
+
+```
+batch = [0, 0, 0, 1, 1]
+```
+
+Nodes 0, 1, 2 belong to graph 0. Nodes 3 and 4 belong to graph 1.
+?? How many rows does `global_mean_pool` give for this batch?
+- 5
+* 2
+> One row per graph.
+@@ The path
+?# Build the forward pass.
+x = torch.relu(self.conv1(x, edge_index))
+x = torch.relu(self.conv2(x, edge_index))
+x = global_mean_pool(x, batch)
+return self.fc(x)
+> Two rounds of messages, one vector per graph, decide.
 
 === gnn-map
 type: order
@@ -192,7 +287,7 @@ The pooling step is missing. | `fc` gives one prediction for each node (5 rows),
 type: memory
 title: From memory: a GCN for graphs
 block: model
-min: 7
+min: 10
 --- learn
 Remember the path: conv, relu, conv, relu, pool, fc. Every conv needs `x` **and** `edge_index`.
 --- task
@@ -216,6 +311,20 @@ class GCN(nn.Module):
         x = torch.relu(self.conv2(x, edge_index))
         x = global_mean_pool(x, batch)
         return self.fc(x)
+--- hide
+super GCNConv Linear edge_index relu global_mean_pool return
+--- notes
+=
+=
+Prepare the module.
+First GCN layer: features to hidden.
+Second GCN layer: hidden to hidden.
+Linear layer: hidden to classes.
+=
+First round of messages, then ReLU.
+Second round of messages, then ReLU.
+One average vector for each graph.
+One score per class.
 --- tests
 m = GCN(4, 8, 3); x = torch.randn(5, 4)
 E = torch.tensor([[0, 1, 1, 2, 3, 4], [1, 0, 2, 1, 4, 3]]); b = torch.tensor([0, 0, 0, 1, 1])

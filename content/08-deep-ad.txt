@@ -3,6 +3,62 @@ title: Autoencoders for anomaly detection
 sub: Learn to rebuild normal data. What cannot be rebuilt is strange.
 chapter: 8
 
+=== les-ae
+type: lesson
+title: Copy through a narrow door
+block: model
+min: 5
+--- steps
+@@ Squeeze and rebuild
+An **autoencoder** has two parts. The **encoder** squeezes 20 numbers into 3. The **decoder** tries to rebuild the 20 numbers from these 3.
+@@ It learns the normal pattern
+3 numbers are not enough to store everything. The network must learn the typical patterns. We train it on normal data only, so it becomes good at copying normal data.
+?? An attack looks different from normal data. How is its copy?
+- Very good
+* Bad
+> It never learned this pattern.
+@@ The error is the score
+The difference between the input and its copy is the **reconstruction error**. Big error = strange.
+@@ The target is the input
+In training the output is compared with the **input itself**, not with a label:
+
+```
+loss = criterion(outputs, X)
+```
+?? What is the right answer for an autoencoder?
+* The input `X`
+- The label `y`
+> It should give back what it got.
+@@ One error for each sample
+For an alarm we need one number per row. `mean(dim=1)` averages across the columns of each row.
+
+```
+diff = torch.tensor([[0., 4.],
+                     [1., 1.]])
+diff.mean(dim=1)    # tensor([2., 1.])
+```
+?? What is `mean(dim=1)` of [[2., 4.], [0., 6.]]?
+- 3
+* [3, 3]
+- [1, 5]
+> Row 0: (2 + 4) / 2 = 3. Row 1: (0 + 6) / 2 = 3.
+@@ The squared error in code
+`** 2` means "squared". It makes all differences positive.
+?_ Fill the gaps.
+X_hat = model(X)
+error = ((X_hat - ⟦X⟧) ** ⟦2⟧).mean(dim=⟦1⟧)
++ y
++ 0
+> Difference, squared, averaged for each row.
+@@ nn.Sequential: layers in a row
+If layers are simply used one after the other, `nn.Sequential` saves work:
+
+```
+self.encoder = nn.Sequential(nn.Linear(20, 8), nn.ReLU(), nn.Linear(8, 3))
+```
+
+Then `self.encoder(x)` runs all three.
+
 === ae-map
 type: order
 title: The detector as a pipeline
@@ -165,7 +221,7 @@ Attack samples are used for training. | The autoencoder learns to rebuild the at
 type: memory
 title: From memory: threshold and alarm
 block: eval
-min: 7
+min: 10
 --- learn
 The threshold is a decision made **before** the test. We look at errors of normal training data and cut at a high percentile. With 95 we accept that about 5% of normal samples raise a false alarm.
 
@@ -185,6 +241,16 @@ def detect(model, X_train_normal, X_test):
         test_err = ((model(X_test) - X_test) ** 2).mean(dim=1)
     threshold = np.percentile(train_err.numpy(), 95)
     return (test_err.numpy() > threshold).astype(int)
+--- hide
+eval no_grad X_train_normal mean percentile 95 threshold astype
+--- notes
+=
+Test mode.
+Do not store anything for backward().
+train_err: mean squared error for each training row.
+test_err: the same for each test row.
+threshold: 95th percentile of the training errors.
+1 if the test error is above the threshold, else 0.
 --- tests
 class Zero(nn.Module):
     seen = []

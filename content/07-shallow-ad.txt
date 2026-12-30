@@ -3,6 +3,74 @@ title: Shallow anomaly detection
 sub: One-Class SVM, clustering and Isolation Forest: fit, score, threshold.
 chapter: 7
 
+=== les-strange
+type: lesson
+title: Find what is strange
+block: model
+min: 6
+--- steps
+@@ No labels
+Often nobody has marked the attacks. Then we learn what **normal** looks like, and look for points that are different. This is **anomaly detection**.
+@@ Three steps
+1. **fit**: look at the data
+2. **score**: how strange is each point?
+3. **threshold**: above this line we raise an alarm
+
+```
+scores     [0.2, 0.1, 5.9]
+threshold  2.0
+alarm      [0, 0, 1]
+```
+?? The scores are [1, 9, 3] and the threshold is 4. Which alarms do we get?
+* [0, 1, 0]
+- [1, 0, 1]
+- [0, 1, 1]
+> Only 9 is above 4.
+@@ Four ideas of "strange"
+- **One-Class SVM** draws a border around the normal points. Outside is strange.
+- **K-means** makes groups. Far from the centre of the nearest group is strange.
+- **DBSCAN** looks for crowds. A point without enough neighbours is strange.
+- **Isolation Forest** cuts the space at random. A point that is quickly alone is strange.
+?? A point is far away from everything else. How many random cuts are needed to separate it?
+* Few
+- Many
+> That is the idea of Isolation Forest.
+@@ scikit-learn answers with +1 and -1
+In scikit-learn, +1 means normal and -1 means anomaly. Our labels are 0 and 1. So we translate:
+
+```
+pred = np.array([1, -1, 1])
+(pred == -1).astype(int)    # array([0, 1, 0])
+```
+
+`astype(int)` turns True into 1 and False into 0.
+@@ Choose rows with a condition
+`X[y == 0]` keeps only the rows where `y` is 0. So we can fit on normal data only.
+?? `X` has 5 rows and `y = [0, 1, 0, 0, 1]`. How many rows has `X[y == 0]`?
+- 2
+* 3
+- 5
+> Three rows are normal.
+@@ Which line? The percentile
+`np.percentile(scores, 95)` gives a value so that 95% of the scores are below it. Take it from the **training** scores.
+
+```
+np.percentile(train_scores, 95)
+```
+?? We use the 95th percentile of normal training scores. How many normal points raise an alarm?
+* About 5%
+- About 95%
+- None
+> This is the price: some false alarms.
+@@ The smallest in each row
+K-means gives the distance to every centre. We need the nearest one: `.min(axis=1)`. In NumPy the word is `axis`, in PyTorch it is `dim`.
+?_ Fill the gaps.
+distances = model.transform(X)
+scores = distances.⟦min⟧(axis=⟦1⟧)
++ max
++ 0
+> The distance to the nearest centre is the score.
+
 === ad-ideas
 type: sort
 title: What is strange, for each method?
@@ -83,6 +151,7 @@ type: code
 title: K-means as a detector
 block: eval
 min: 7
+optional: yes
 --- learn
 After `fit`, `model.transform(X)` gives the distance from every point to every centre:
 

@@ -3,6 +3,56 @@ title: CNN
 sub: Filters that slide over images, and malware files that become images.
 chapter: 4
 
+=== les-filter
+type: lesson
+title: A small window that slides
+block: model
+min: 5
+--- steps
+@@ Looking for a pattern
+A **filter** is a small window, for example 3 x 3. It slides over the image and looks for one pattern, such as an edge. The same filter is used everywhere, so it finds the pattern in any place.
+@@ One step of the filter
+Put it on a patch, multiply number by number, add everything:
+
+```
+patch    filter
+1 2      1 0
+3 4      0 1      ->  1 + 0 + 0 + 4 = 5
+```
+?? The patch is 2 0 / 0 3 and the filter is 1 0 / 0 1. What comes out?
+* 5
+- 6
+- 1
+> 2·1 + 3·1 = 5.
+@@ Images have four dimensions
+**[batch, channels, height, width]**. A colour image has 3 channels (red, green, blue), a grey one has 1.
+?? 8 grey images of 28 x 28. What is the shape?
+- [8, 28, 28, 1]
+* [8, 1, 28, 28]
+- [28, 28, 8]
+> Batch, channels, height, width.
+@@ The layer
+```
+nn.Conv2d(3, 16, kernel_size=3, padding=1)
+```
+
+3 channels go in, 16 filters give 16 channels out. `padding=1` puts a border of zeros around the image, so that a 3 x 3 filter does not make it smaller.
+?? What does the 16 mean?
+* There are 16 filters
+- The image is 16 x 16
+> Each filter gives one output channel.
+@@ How big is the result?
+```
+(size + 2 * padding - kernel) / stride + 1
+```
+
+**Stride** is how far the window jumps. Size 28, padding 1, kernel 3, stride 1: (28 + 2 - 3) / 1 + 1 = 28.
+?? Size 10, padding 0, kernel 3, stride 1?
+- 10
+* 8
+- 7
+> (10 - 3) / 1 + 1 = 8.
+
 === conv-shapes
 type: quiz
 title: How big is the output?
@@ -95,6 +145,40 @@ The output has `H - k + 1` rows.
 `image[i:i + k, j:j + k]` cuts out the patch.
 `(patch * kernel).sum()`
 
+=== les-flatten
+type: lesson
+title: From picture to decision
+block: model
+min: 3
+--- steps
+@@ Pooling makes it smaller
+`nn.MaxPool2d(2)` takes the biggest number of each 2 x 2 patch. The image becomes half as high and half as wide.
+?? The image is 28 x 28. How big is it after one pooling, and after two?
+* 14, then 7
+- 26, then 24
+> Half, and half again.
+@@ Flatten into one row
+A linear layer wants one row of numbers per image. `flatten(1)` lays all channels and pixels in one row, and keeps the batch.
+
+```
+[2, 16, 7, 7]  ->  flatten(1)  ->  [2, 784]
+```
+
+16 · 7 · 7 = 784.
+?? [5, 4, 3, 3] after `flatten(1)`?
+- [5, 12]
+* [5, 36]
+- [180]
+> 4 · 3 · 3 = 36 for each of the 5 images.
+@@ The usual order
+Convolution, ReLU, pooling, and again. Then flatten and decide.
+?# Build the forward pass.
+x = self.pool(torch.relu(self.conv1(x)))
+x = self.pool(torch.relu(self.conv2(x)))
+x = x.flatten(1)
+return self.fc(x)
+> Look for patterns, make it smaller, then decide.
+
 === cnn-blanks
 type: blanks
 title: A small CNN
@@ -132,6 +216,7 @@ type: debug
 title: Debug: a new image size
 block: model
 min: 6
+optional: yes
 --- learn
 Convolution layers accept any image size. The linear layer after flatten does not. It is made for an exact number of inputs, so when the image changes, this number changes too.
 --- task
@@ -187,6 +272,8 @@ Steps, with width 3 and the bytes `[0, 255, 51, 102, 0]`:
 2. Reshape to rows of width 3: 2 x 3.
 3. Divide by 255, so that the pixels are between 0 and 1.
 4. Add the channel dimension: [1, 2, 3].
+
+Two tools for this: `x.reshape(-1, 3)` makes rows of 3 numbers (-1 means: find the number of rows yourself), and `x.unsqueeze(0)` adds a dimension of size 1 at the front.
 --- task
 Write `bytes_to_image(data, width)`. `data` is a list of numbers from 0 to 255.
 --- given

@@ -3,6 +3,78 @@ title: FFNN and data handling
 sub: From a raw table to a trained network, without data leakage.
 chapter: 2
 
+=== les-prep
+type: lesson
+title: From a dirty table to clean numbers
+block: data
+min: 6
+--- steps
+@@ Clean first
+Real tables have double rows and empty cells. Remove them first. If the same row is in training and in the test, the test is too easy.
+@@ Three piles
+- **training set**: to learn, about 70%
+- **validation set**: practice exam, about 15%
+- **test set**: final exam, about 15%
+?? Which set decides when to stop training?
+- The test set
+* The validation set
+- The training set
+> The test set is used once, at the very end.
+@@ Cut in two parts
+`train_test_split` cuts the data into two parts. `test_size=0.3` puts 30% into the second part.
+
+```
+X_train, X_rest, y_train, y_rest = train_test_split(X, y, test_size=0.3, stratify=y)
+```
+
+`stratify=y` keeps the share of attacks the same in both parts. `random_state=42` makes the random cut the same every time you run the program.
+?? We need three sets. How often do we call the function?
+- Once
+* Twice
+- Three times
+> First 70 and 30, then cut the 30 in half.
+@@ Numbers on the same scale
+Bytes can be 1,000,000 and duration can be 0.2. The big numbers would win. **Standardising** gives every column mean 0 and a similar size:
+
+```
+new value = (value - mean) / std
+```
+
+The **std** says how far the values usually are from the mean.
+?? The mean is 10 and the std is 5. What does 20 become?
+* 2
+- 10
+- 4
+> (20 - 10) / 5 = 2.
+@@ fit and transform
+`StandardScaler` does it in two moves:
+
+- `fit`: look at the data and learn mean and std
+- `transform`: use them to change the data
+- `fit_transform`: both, one after the other
+@@ Learn only from the training set
+The mean of the test set is information about the test set. If it goes into training, the exam is no longer secret. This is **data leakage**.
+
+So `fit` sees only the training set. The other sets get `transform` with the numbers of the training set.
+?_ Fill the gaps.
+scaler = StandardScaler()
+X_train = scaler.⟦fit_transform⟧(X_train)
+X_test = scaler.⟦transform⟧(X_test)
++ fit
+> Learn on training, only use on the test.
+@@ Words must become numbers
+A network cannot read "tcp". With few values we give each value its own column, **one-hot**:
+
+| protocol | tcp | udp | icmp |
+|---|---|---|---|
+| udp | 0 | 1 | 0 |
+
+If the values have an order (low, medium, high) we can use 0, 1, 2. With thousands of values we use an **embedding** (chapter 6).
+?? Why not tcp = 0, udp = 1, icmp = 2?
+* The network would think that icmp is more than tcp
+- Numbers are not allowed
+> There is no order between protocols.
+
 === prep-order
 type: order
 title: Preparing a table, step by step
@@ -124,6 +196,65 @@ check("The test set is transformed with the training mean", lambda: not near(b.m
 --- bugs
 The scaler is fitted on the whole dataset, before the split. | The mean and standard deviation contain information about the test samples, so the training data is influenced by the test set. This is data leakage: the test score is too optimistic, and the performance on really new data may be worse. | Split first. Then `fit_transform` on the training set and only `transform` on the test set.
 
+=== les-class
+type: lesson
+title: How to write a model
+block: model
+min: 5
+--- steps
+@@ A recipe with two parts
+A PyTorch model is a class with two functions:
+
+- `__init__`: the list of tools (which layers exist?)
+- `forward`: the recipe (in which order do we use them?)
+@@ The first two lines never change
+```
+class Net(nn.Module):
+    def __init__(self):
+        super().__init__()
+```
+
+`nn.Module` is PyTorch's plan for a model. `super().__init__()` prepares it. Learn these lines as one block.
+@@ self means "belongs to this model"
+`self.fc1 = ...` puts a tool on the shelf of this model. Later, `forward` takes it from the shelf with `self.fc1`.
+
+```
+self.fc1 = nn.Linear(10, 32)
+self.fc2 = nn.Linear(32, 3)
+```
+?? The data has 10 features and there are 3 classes. Where do you see this?
+* First number of the first layer, last number of the last layer
+- In the middle, 32
+> 10 comes in, 3 goes out. The 32 is your own choice.
+@@ The layers must fit
+What comes out of one layer goes into the next. So the numbers in the middle are equal: `(10, 32)` and `(32, 3)`.
+?? `self.fc1 = nn.Linear(12, 128)`. How does `fc2` start?
+- `nn.Linear(64, ...)`
+* `nn.Linear(128, ...)`
+- `nn.Linear(12, ...)`
+> `fc1` gives 128 numbers, so `fc2` must take 128.
+@@ forward: use the tools
+```
+def forward(self, x):
+    x = torch.relu(self.fc1(x))
+    return self.fc2(x)
+```
+
+Read from the inside out: first `fc1`, then ReLU. `return` gives the result back. We write `model(X)`, and PyTorch calls `forward` for us.
+@@ Build the class
+You may also put ReLU on the shelf with `self.relu = nn.ReLU()`. Dropout works the same way: `self.dropout = nn.Dropout(0.3)` turns off 30% of the neurons.
+?# Tap the next line.
+class Net(nn.Module):
+    def __init__(self, n_features, n_classes):
+        super().__init__()
+        self.fc1 = nn.Linear(n_features, 32)
+        self.fc2 = nn.Linear(32, n_classes)
+        self.relu = nn.ReLU()
+    def forward(self, x):
+        x = self.relu(self.fc1(x))
+        return self.fc2(x)
+> Tools first, recipe second.
+
 === model-class
 type: code
 title: Write a model class
@@ -241,11 +372,63 @@ check("There is one logit per class", lambda: tuple(Net()(x).shape) == (32, 5))
 `fc2` expects 64 inputs, but `fc1` gives 128. | The matrix multiplication is impossible, so the program stops with a shape error at the first forward pass. | `self.fc2 = nn.Linear(128, 32)`
 The output layer has 1 neuron for a problem with 5 classes. | The model gives only one score per sample, so it has no score for the other classes. `CrossEntropyLoss` fails when a label is larger than 0. | `self.out = nn.Linear(32, 5)`
 
+=== les-rare
+type: lesson
+title: When attacks are rare
+block: eval
+min: 5
+--- steps
+@@ A lazy model with 95%
+100 connections, 5 are attacks. A model that always says "normal" is right 95 times. Accuracy 95%, attacks found: zero.
+?? Is accuracy a good score here?
+- Yes, 95% is very good
+* No, it hides that no attack was found
+> With rare classes accuracy is misleading.
+@@ Recall: how many did we find?
+**Recall** = found attacks / all real attacks.
+
+50 real attacks, 40 found: 40 / 50 = 0.8.
+@@ Precision: how many alarms were right?
+**Precision** = right alarms / all alarms.
+
+60 alarms, 40 of them real: 40 / 60 = 0.67.
+?? 10 alarms, 9 real attacks among them. There were 30 real attacks. What is the recall?
+- 9 / 10
+* 9 / 30
+- 10 / 30
+> Recall divides by all real attacks. 9 / 10 is the precision.
+@@ Make the rare class expensive
+We can tell the loss: a mistake on an attack costs more. Each class gets a **weight**.
+
+```
+weight = all samples / (number of classes * samples in this class)
+```
+
+Attack: 100 / (2 · 5) = 10. Normal: 100 / (2 · 95) = 0.53.
+?? Which class gets the bigger weight?
+* The rare class
+- The common class
+> Dividing by a small number gives a big one.
+@@ Count the classes
+`torch.bincount` counts how often each class appears.
+
+```
+torch.bincount(torch.tensor([0, 0, 0, 1]))    # tensor([3, 1])
+```
+
+Then give the weights to the loss: `nn.CrossEntropyLoss(weight=weights)`.
+?? What is `bincount` of [0, 1, 1, 2]?
+- [0, 1, 2]
+* [1, 2, 1]
+- [4]
+> One 0, two 1s, one 2.
+
 === class-weights
 type: code
 title: Make the rare class count
 block: loss
 min: 8
+optional: yes
 --- learn
 Suppose 95 flows are benign and 5 are attacks. A model that always says "benign" has 95% accuracy and finds no attack. The normal loss is happy with it, because the attacks are only 5% of the sum.
 
@@ -324,7 +507,7 @@ Q: We lower the decision threshold and raise more alarms. What usually happens?
 type: memory
 title: From memory: an FFNN class
 block: model
-min: 6
+min: 9
 --- learn
 Two parts: the tools in `__init__`, their use in `forward`. Do not forget `super().__init__()`.
 --- task
@@ -344,6 +527,17 @@ class Net(nn.Module):
 
     def forward(self, x):
         return self.fc2(self.relu(self.fc1(x)))
+--- hide
+Module super n_features n_classes ReLU forward return
+--- notes
+=
+=
+Prepare the module.
+First layer: features to hidden.
+Second layer: hidden to classes.
+Put ReLU on the shelf.
+=
+fc1, then ReLU, then fc2. Return the result.
 --- tests
 m = Net(6, 20, 3); x = torch.randn(4, 6)
 check("The output has shape [4, 3]", lambda: tuple(m(x).shape) == (4, 3))

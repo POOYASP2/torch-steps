@@ -3,6 +3,57 @@ title: Word2Vec
 sub: Word vectors learned from neighbours, with no labels.
 chapter: 9
 
+=== les-words
+type: lesson
+title: You know a word by its neighbours
+block: model
+min: 5
+--- steps
+@@ Words in the same place
+"The **firewall** blocked the scan." "The **router** blocked the scan." Both words have the same neighbours, so they probably mean something similar. This is the idea of **Word2Vec**.
+@@ Pairs of neighbours
+**Skip-Gram** takes a word (the centre) and its neighbours. With window 1 we take one word to the left and one to the right.
+
+`the attacker scans`: for "attacker" we get (attacker, the) and (attacker, scans).
+?? "open port found", window 1. Which pairs has the centre "port"?
+* (port, open) and (port, found)
+- (open, found)
+- (port, port)
+> One neighbour on each side.
+@@ At the edge
+The first word has no left neighbour. Place 0 - 1 would be -1, which is not allowed. `max(0, ...)` keeps us at 0, and `min(len(words), ...)` stops us at the end.
+
+```
+max(0, 0 - 1)    # 0
+min(4, 3 + 2)    # 4
+```
+?? What is `max(0, 2 - 1)`?
+- 0
+* 1
+- 2
+> 1 is bigger than 0, so nothing is cut off.
+@@ How similar are two vectors?
+The **dot product**: multiply place by place, then add. Big = similar direction.
+
+`[1, 2] · [3, 1] = 3 + 2 = 5`
+
+For many pairs at once:
+
+```
+(a * b).sum(dim=1)    # one score per row
+```
+?? What is [2, 0] · [1, 5]?
+* 2
+- 7
+- 10
+> 2·1 + 0·5 = 2.
+@@ Real pair or random pair?
+We show the model real neighbours (label 1) and random words (label 0). It learns to give real pairs a high score. This trick is **negative sampling**. It is a yes/no question, so the loss is `BCEWithLogitsLoss`.
+?? A real pair should get...
+* a high score
+- a low score
+> And random pairs a low one.
+
 === sg-map
 type: order
 title: Skip-Gram with negative sampling
@@ -31,6 +82,7 @@ type: code
 title: Make the training pairs
 block: data
 min: 8
+optional: yes
 --- learn
 For a window of 1, each word is paired with one word on the left and one on the right:
 
@@ -84,6 +136,7 @@ type: code
 title: The loss of negative sampling
 block: loss
 min: 7
+optional: yes
 --- learn
 The dot product measures how much two vectors agree: `[1, 2] · [3, 1] = 5`. For a batch, multiply position by position and add along each row: `(a * b).sum(dim=1)`.
 

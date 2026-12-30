@@ -20,6 +20,8 @@ export function parseUnit(text) {
     if (ex.bugs) ex.bugList = lines(ex.bugs).map(l => { const [what, effect, fix] = l.split(" | "); return { what, effect, fix }; });
     if (ex.options) ex.optionList = lines(ex.options).map(l => { const [key, name, effect] = l.split(" | "); return { key, name, effect }; });
     if (ex.type === "blanks") ex.pieces = blanks(ex.code);
+    if (ex.steps) ex.cards = cards(ex.steps);
+    if (ex.notes) ex.rows = rows(ex.solution, lines(ex.notes));
     unit.exercises.push(ex);
   }
   return unit;
@@ -63,4 +65,28 @@ function tree(s) {
 }
 function blanks(code) {
   return code.split(/⟦|⟧/).map((t, i) => i % 2 ? { answers: t.split("|") } : { text: t });
+}
+// A lesson is a list of small cards. "@@ title" starts a card, then text. A card can end with one question:
+// "?? question" with "* right" and "- wrong", "?_ task" with code and gaps ("+ wrong piece"), "?# task" with lines to put in order.
+function cards(s) {
+  return s.split(/^@@ +/m).slice(1).map(part => {
+    const L = part.split("\n"), title = L.shift().trim(), at = L.findIndex(l => /^\?[?_#] /.test(l));
+    if (at < 0) return { title, text: L.join("\n").trim() };
+    const kind = { "?": "choice", _: "gaps", "#": "lines" }[L[at][1]], rest = L.slice(at + 1).filter(l => l.trim());
+    const pick = (mark, list = rest) => list.filter(l => l.startsWith(mark)).map(l => l.slice(2));
+    const c = { title, text: L.slice(0, at).join("\n").trim(), kind, ask: L[at].slice(3), why: pick("> ").join(" ") };
+    if (kind === "choice") Object.assign(c, { right: pick("* ")[0], options: rest.filter(l => /^[*-] /.test(l)).map(l => l.slice(2)) });
+    else {
+      const src = rest.filter(l => !/^[>+] /.test(l));
+      if (kind === "gaps") Object.assign(c, { pieces: blanks(src.join("\n")), extra: pick("+ ") }); else c.lines = src;
+    }
+    return c;
+  });
+}
+// One note for every code line of a solution. "=" means: this line is always shown.
+function rows(solution, notes) {
+  let i = 0;
+  const out = solution.split("\n").map(code => ({ code, note: code.trim() && !code.trim().startsWith("#") ? notes[i++] : "=" }));
+  if (i !== notes.length) throw new Error(`${i} code lines but ${notes.length} notes: ${solution.slice(0, 60)}`);
+  return out;
 }

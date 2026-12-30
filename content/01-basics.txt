@@ -3,6 +3,62 @@ title: Deep learning fundamentals
 sub: One neuron, activations, losses and gradient descent, in code.
 chapter: 1
 
+=== les-neuron
+type: lesson
+title: What one neuron computes
+block: model
+min: 5
+--- steps
+@@ A small vote
+Is this e-mail phishing? A neuron looks at a few numbers and gives each one a **weight**: how much does this number matter?
+
+Example: 2 suspicious links with weight 0.5, and 1 known sender with weight -1.
+@@ Multiply and add
+```
+2 * 0.5  +  1 * (-1)  =  0
+```
+
+Then the neuron adds a fixed number, the **bias**. With bias 1 we get 0 + 1 = 1. The result is called `z`, or the **logit**.
+?? Inputs [3, 2], weights [1, 0.5], bias 0. What is `z`?
+- 3.5
+* 4
+- 6.5
+> 3·1 + 2·0.5 + 0 = 4.
+@@ Turn it into a probability
+`z` can be any number. The **sigmoid** squeezes it between 0 and 1.
+
+| z | sigmoid(z) |
+|---|---|
+| -5 | 0.007 |
+| 0 | 0.5 |
+| 5 | 0.993 |
+?? `z` is a big positive number. What is `sigmoid(z)`?
+* Close to 1
+- Close to 0
+- Exactly 0.5
+> Big positive means "yes, very sure".
+@@ The same in PyTorch
+`X @ w` does "multiply and add" for every row at once. You only add the bias and call the sigmoid.
+
+```
+X = torch.tensor([[2., 1.],
+                  [0., 3.]])
+w = torch.tensor([0.5, -1.])
+X @ w                       # tensor([ 0., -3.])
+torch.sigmoid(X @ w + 1)    # tensor([0.7311, 0.1192])
+```
+?? `X` has 2 rows. How many results does `X @ w` give?
+- 1
+* 2
+- 4
+> One result per row, so one per sample.
+@@ Two lines
+?_ Complete the neuron.
+z = X ⟦@⟧ w + ⟦b⟧
+p = torch.⟦sigmoid⟧(z)
++ argmax
+> Multiply and add, plus bias, then sigmoid.
+
 === neuron-map
 type: order
 title: Inside one neuron
@@ -61,6 +117,73 @@ check("It uses the bias", lambda: near(neuron(X, w, 0.), [.5, .04743]))
 --- hints
 `z = X @ w + b`
 `torch.sigmoid(z)`
+
+=== les-loss
+type: lesson
+title: Which loss for which question?
+block: loss
+min: 5
+--- steps
+@@ Three kinds of questions
+- "Which family is this malware?" One of several classes.
+- "Is this phishing?" Yes or no.
+- "How many packets next hour?" An amount.
+
+The kind of question decides the last layer and the loss.
+@@ Which one? CrossEntropyLoss
+With 6 families the last layer gives 6 scores, one per family. The loss is `nn.CrossEntropyLoss()`.
+?? There are 10 classes. How many outputs does the last layer have?
+- 1
+* 10
+- 2
+> One score for each class.
+@@ Yes or no? BCEWithLogitsLoss
+One score is enough: high means yes, low means no. The loss is `nn.BCEWithLogitsLoss()`. "Logits" in the name reminds you that it wants the raw score.
+@@ How much? MSELoss
+The model gives one number. `nn.MSELoss()` takes the difference to the right number and squares it.
+?? Predict the temperature of a server. Which loss?
+- `nn.CrossEntropyLoss()`
+* `nn.MSELoss()`
+- `nn.BCEWithLogitsLoss()`
+> Temperature is an amount.
+@@ Softmax: scores become percentages
+**Softmax** turns the scores of all classes into probabilities that sum to 1. The biggest score stays the biggest.
+
+```
+[2.0, 1.0, 0.1]  ->  softmax  ->  [0.66, 0.24, 0.10]
+```
+@@ How a model looks in code
+In the next exercise you see a whole model. You do not have to write one yet, only read it:
+
+```
+class Net(nn.Module):
+    def __init__(self):            # which layers exist?
+        super().__init__()
+        self.fc = nn.Linear(8, 3)
+
+    def forward(self, x):          # how does the data move?
+        return self.fc(x)
+```
+
+What stands after `return` is the output of the model. Chapter 2 explains the rest slowly.
+?? Which line decides what the model gives back?
+* `return self.fc(x)`
+- `super().__init__()`
+- `class Net(nn.Module):`
+> To change the output of a model, look at its `return` line first.
+@@ CrossEntropyLoss has softmax inside
+You do not write softmax in the model. `CrossEntropyLoss` does it for you.
+
+If the model does it too, softmax runs twice, and all classes start to look the same:
+
+```
+[1.0, 0.0, 0.0]  ->  softmax  ->  [0.58, 0.21, 0.21]
+```
+?? What should the model give to `CrossEntropyLoss`?
+* Raw scores (logits)
+- Probabilities after softmax
+- The class with argmax
+> Give it the raw scores. The loss does the rest.
 
 === output-loss
 type: blanks
@@ -146,6 +269,40 @@ check("The ReLU is still there", lambda: near(m(x), m.fc2(torch.relu(m.fc1(x))))
 --- bugs
 The model ends with softmax, and `CrossEntropyLoss` applies softmax again. | The loss receives values between 0 and 1 as if they were logits. After the second softmax the classes look almost equal, so even perfect predictions have a high loss, and the gradients are small. Training is slow and stops at a worse point. | Return the logits: remove the softmax from `forward`. Use softmax only when you want to show probabilities after training.
 
+=== les-relu
+type: lesson
+title: Why ReLU?
+block: model
+min: 3
+--- steps
+@@ Two lines make one line
+A linear layer computes something like `2x + 1`. Put a second one behind it: `3 · (2x + 1) + 4`. That is `6x + 7`, again one straight line.
+?? What do ten linear layers in a row equal?
+* One linear layer
+- Ten times more power
+> A line of a line is still a line.
+@@ ReLU makes a bend
+**ReLU** keeps positive numbers and turns negative ones into 0.
+
+```
+torch.relu(torch.tensor([-2., 0., 3.]))    # tensor([0., 0., 3.])
+```
+
+This small bend between two layers lets the network draw curves.
+?? What is ReLU of -7?
+- 7
+- -7
+* 0
+> Negative numbers become 0.
+@@ Where to put it
+Between the layers, and not after the last one. The last layer gives scores, and scores may be negative.
+?_ Put ReLU in the right places.
+x = torch.⟦relu⟧(self.fc1(x))
+x = self.fc2(x)
+return ⟦x⟧
++ softmax
+> ReLU between the layers, raw scores at the end.
+
 === linear-trap
 type: debug
 title: Debug: a deep network that draws a straight line
@@ -194,11 +351,67 @@ check("No ReLU after the last layer", lambda: any(float(v) < 0 for _ in range(8)
 --- bugs
 There is no activation function between the linear layers. | Several linear layers in a row equal one linear layer, so the depth adds nothing. The decision boundary stays a straight line and the model underfits any problem that is not linearly separable. | Apply ReLU after `fc1` and `fc2`, and not after the last layer.
 
+=== les-downhill
+type: lesson
+title: Walking down a hill
+block: train
+min: 5
+--- steps
+@@ In the fog
+You stand on a hill in thick fog and want to go down. You feel the slope under your feet and take a small step downhill. Then again. This is **gradient descent**. The height is the loss, and your position is the weight.
+@@ The slope is the gradient
+- positive gradient: the loss grows when the weight grows, so make the weight smaller
+- negative gradient: make the weight bigger
+
+So we always walk **against** the gradient.
+?? The gradient is negative. What do we do with the weight?
+* Make it bigger
+- Make it smaller
+> Against the gradient means the opposite sign.
+@@ How big is the step? The learning rate
+```
+new weight = old weight - lr * gradient
+```
+
+`lr` is the **learning rate**, a small number such as 0.1. Example: weight 2, gradient 4, lr 0.1 gives 2 - 0.4 = 1.6.
+?? Weight 5, gradient 10, lr 0.1. What is the new weight?
+- 6
+* 4
+- -5
+> 5 - 0.1 · 10 = 4.
+@@ PyTorch computes the slope
+`requires_grad=True` tells PyTorch: give this number a box for its gradient.
+
+```
+w = torch.tensor(0.0, requires_grad=True)
+loss = (w - 3) ** 2
+loss.backward()
+w.grad    # tensor(-6.)
+```
+
+The loss is smallest at w = 3. We are at 0, so the gradient is negative: go up.
+@@ Do the step yourself
+This is what `optimizer.step()` and `optimizer.zero_grad()` do inside. The step is not part of the network, so it goes into `torch.no_grad()`. `w -= a` means "take a away from w".
+?_ Fill the gaps.
+loss.⟦backward⟧()
+with torch.no_grad():
+    w -= ⟦lr⟧ * w.⟦grad⟧
+w.grad = ⟦None⟧
++ step
+> Compute the slope, walk against it, empty the box.
+@@ A fair race
+To compare two optimizers, both must start at the same place, with a new, untrained model. If the second one continues with the model of the first, it has trained twice as long.
+?? Where do we create the model when we compare two optimizers in a loop?
+- Once, before the loop
+* Inside the loop, new for each optimizer
+> Then each one starts from zero.
+
 === gradient-descent
 type: code
 title: Gradient descent by hand
 block: train
 min: 7
+optional: yes
 --- learn
 The **gradient** says in which direction the loss grows. We walk the other way: `w = w - lr * gradient`.
 
@@ -256,8 +469,11 @@ type: debug
 title: Debug: an unfair competition
 block: train
 min: 7
+optional: yes
 --- learn
 To compare two settings, change only one thing. Both runs must start from the same place, with an untrained model.
+
+`optimizers.items()` gives the name and the function of each optimizer, one pair after the other.
 
 `make_model()` creates a new network. `make_optimizer(model)` creates an optimizer for the weights of **that** network.
 --- task
